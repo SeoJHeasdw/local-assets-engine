@@ -11,6 +11,7 @@
 | TRELLIS.2 Mac 엔진 `engines/trellis-mac` | 설치됨. Metal 텍스처 가속은 빠짐 (Xcode 없음) |
 | FLUX.2 klein 4B, Z-Image Turbo, TRELLIS.2, BiRefNet 가중치 | 내려받기 완료 (2026-09-16) |
 | CPU 표면·PBR 도구(scikit-image 0.26.0, point-cloud-utils 0.34.0, xatlas) | 설치됨 (2026-09-17). `scripts/setup_trellis.sh`에 포함 |
+| 품질본 UV용 xatlas 병합 수정 빌드 (`engines/xatlas`, 소스 340KB를 받아 dylib 2개 약 450KB) | 빌드함 (2026-10-19, Apple clang 21.0.0). `scripts/setup_trellis.sh`가 부르고 `scripts/setup_xatlas.sh`로 따로 실행할 수 있다. Command Line Tools의 `clang++`만 쓴다(Xcode 불필요). 없으면 휠로 펼쳐 느리다. 컴파일러를 갱신해도 다시 빌드하지 않는다(근거는 [DECISIONS](DECISIONS.md)) |
 | Hugging Face 로그인, DINOv3 승인 | 완료 (2026-09-16). `npm run doctor`에서 3D 생성 ✓ |
 | 영상 모델 Wan2.2 TI2V 5B (환경 `engines/video`, 가중치 34.2GB) | 설치됨 (2026-09-24). 가중치 sha256 확인, `npm run doctor`에서 영상 생성 ✓. 아래 5단계의 4번(첫 측정) 진행 중 |
 | 건축 키트 CC0 재질 (Poly Haven `raw_plank_wall` 4k·`rough_wood` 2k, 48MB) | 받음 (2026-10-16). 새 기기에서는 `.venv/bin/python -m local_assets_engine.materials fetch` |

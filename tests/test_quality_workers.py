@@ -136,6 +136,92 @@ for dilation in ((1, 1, 1), (2, 1, 2)):
     assert done.stdout.count("same") == 2
 
 
+UV_MESHES = """
+import sys, json
+import numpy as np, trimesh
+sys.path.insert(0, sys.argv[1])
+import quality_uv
+rng = np.random.default_rng(1)
+meshes = []
+for subdivisions in (4, 5):
+    sphere = trimesh.creation.icosphere(subdivisions=subdivisions)
+    meshes.append((sphere.vertices + rng.normal(0, 0.01, sphere.vertices.shape), sphere.faces, 2048))
+box = trimesh.creation.box().subdivide()
+meshes.append((np.concatenate([box.vertices, box.vertices + 3]),
+               np.concatenate([box.faces, box.faces + len(box.vertices)]), 512))
+results = []
+for v, f, size in meshes:
+    v, f = np.asarray(v, np.float32), np.asarray(f, np.uint32)
+    n = np.asarray(trimesh.Trimesh(vertices=v, faces=f, process=False).vertex_normals, np.float32)
+"""
+
+
+def run_uv_meshes(body, *args):
+    """Run ``body`` per test mesh (noisy spheres, two boxes) in the TRELLIS environment; return its ``results``."""
+    import json
+    import subprocess
+    import textwrap
+    from pathlib import Path
+
+    from local_assets_engine.paths import trellis_python
+
+    if not trellis_python().exists():
+        pytest.skip("TRELLIS 환경이 설치되지 않았다")
+    workers = Path(__file__).resolve().parents[1] / "src/local_assets_engine/workers"
+    script = UV_MESHES + textwrap.indent(textwrap.dedent(body), "    ") + "print(json.dumps(results))\n"
+    done = subprocess.run([str(trellis_python()), "-c", script, str(workers), *map(str, args)],
+                          capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-2000:]
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_staged_unwrap_matches_the_binding_generate_bytes_and_reports_each_step():
+    for result in run_uv_meshes("""
+        import xatlas
+        atlas = xatlas.Atlas()
+        atlas.add_mesh(v, f, normals=n)
+        atlas.generate(pack_options=quality_uv.pack_options(xatlas, resolution=size, padding=4, bilinear=True))
+        *staged, report = quality_uv.unwrap(v, f, n, size)
+        same = all(a.dtype == b.dtype and a.tobytes() == b.tobytes() for a, b in zip(atlas[0], staged))
+        results.append({"same": same, "charts": [int(atlas.chart_count), report["charts"]],
+                        "size": [int(atlas.width), int(atlas.height), report["width"], report["height"]],
+                        "method": report["method"], "steps": sorted(report["steps"])})
+    """):
+        assert result["same"] and result["method"] == "xatlas-0.0.11-staged"
+        assert result["charts"][0] == result["charts"][1] > 1
+        assert result["size"][:2] == result["size"][2:]
+        assert result["steps"] == ["addMesh", "charts", "output", "pack"]
+
+
+def test_merge_fix_build_unwraps_like_the_unpatched_source_beside_the_wheel():
+    from local_assets_engine.paths import xatlas_library
+
+    merge_fix = xatlas_library()
+    original = merge_fix.with_name("libxatlas-f700c779.dylib")
+    if not (merge_fix.exists() and original.exists()):
+        pytest.skip("scripts/setup_xatlas.sh로 빌드하지 않았다")
+    # Both builds come from one compiler and flags, so only the patch differs. The wheel runs first in the same
+    # process: exporting more than xatlas.h's functions once let its weak C++ symbols crash the other build.
+    results = run_uv_meshes("""
+        import xatlas
+        q = quality_uv
+        quality_uv.unwrap(v, f, n, size)
+        *fixed, report = quality_uv.unwrap(v, f, n, size, library=sys.argv[2])
+        *unpatched, base = quality_uv.unwrap(v, f, n, size, library=sys.argv[3])
+        defaults = (bytes(q.native(q.ChartOptions, xatlas.ChartOptions(), q.CHART_OPTIONS))
+                    == bytes(q.ChartOptions(**q.CHART_DEFAULTS))
+                    and bytes(q.native(q.PackOptions, xatlas.PackOptions(), q.PACK_OPTIONS))
+                    == bytes(q.PackOptions(**q.PACK_DEFAULTS)))
+        results.append({"same": all(a.dtype == b.dtype and a.tobytes() == b.tobytes() for a, b in zip(fixed, unpatched)),
+                        "methods": [report["method"], base["method"]], "charts": report["charts"],
+                        "steps": sorted(report["steps"]), "commit": report["build"]["commit"], "defaults": defaults})
+    """, merge_fix, original)
+    for result in results:
+        assert result["same"] and result["defaults"] and result["charts"] > 1
+        assert result["methods"] == ["xatlas-f700c779-merge-fast", "xatlas-f700c779"]
+        assert result["steps"] == ["addMesh", "charts", "output", "pack"]
+        assert result["commit"] == "f700c7790aaa030e794b52ba7791a05c085faf0c"
+
 
 @pytest.mark.parametrize("channels", [6, 5])
 def test_chunked_quantization_and_in_place_padding_match_the_float_texture_bytes(channels):

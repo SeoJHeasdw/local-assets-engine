@@ -219,10 +219,10 @@ Metal 경로의 결과에는 적용하지 않는다. 서버가 이전 코드를 
 | `src/local_assets_engine/workers/` | TRELLIS 환경(Python 3.11)과 영상 환경(3.13)에서 도는 실행기 |
 | `electron-app/` | 앱. `main`은 엔진 수명·창·IPC, `renderer`는 화면, `shared`는 공통 계산 |
 | `config/presets.json` | 모델, 종류 프리셋, 3D 기본값, 프리비즈 샷 프리셋·대역, 영상 카메라 선택지 |
-| `scripts/` | TRELLIS·영상 환경 설치, 앱 구조 검사 |
+| `scripts/` | TRELLIS·영상 환경 설치, UV용 xatlas 빌드·패치, 앱 구조 검사 |
 | `tests/` | Python 테스트와 `tests/electron/` 앱 테스트 |
 | `docs/` | 구조·데이터 계약, 채택 근거, 수동 준비 |
-| `engines/` | 외부 엔진 클론과 영상 환경. Git에서 제외하고 `scripts/setup_trellis.sh`·`setup_video.sh`가 만든다 |
+| `engines/` | 외부 엔진 클론, 영상 환경, UV용 xatlas 빌드. Git에서 제외하고 `scripts/setup_trellis.sh`·`setup_video.sh`·`setup_xatlas.sh`가 만든다 |
 
 ## 로컬 데이터
 

@@ -44,6 +44,8 @@ PYTHON="$ENGINE/.venv/bin/python"
 VIRTUAL_ENV="$ENGINE/.venv" uv pip install einops kornia timm
 # CPU 표면 재구성과 원본 투영 굽기. Xcode 없이도 같은 품질 경로를 재현한다.
 VIRTUAL_ENV="$ENGINE/.venv" uv pip install scikit-image==0.26.0 point-cloud-utils==0.34.0
+# 품질본 UV 펼치기: 휠과 같은 xatlas 소스에 차트 병합 수정을 얹은 빌드. 없으면 휠로 펼친다.
+"$ROOT/scripts/setup_xatlas.sh"
 reinstall() {
   VIRTUAL_ENV="$ENGINE/.venv" uv pip install --reinstall --no-build-isolation "$1"
 }

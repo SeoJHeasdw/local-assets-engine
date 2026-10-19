@@ -126,11 +126,11 @@ def pad(images, mask, rows=64):
             image[band] = image[nearest[0, band], nearest[1, band]]
 
 
-def bake(source, geometry, output, texture_size=4096):
+def bake(source, geometry, output, texture_size=4096, xatlas=None):
     import point_cloud_utils as pcu
     import trimesh
-    import xatlas
     from gltf_export import export_glb_with_texture
+    from quality_uv import unwrap
 
     start = time.perf_counter()
     data = np.load(source, allow_pickle=False)
@@ -139,16 +139,11 @@ def bake(source, geometry, output, texture_size=4096):
     geom = np.load(geometry, allow_pickle=False)
     vertices, faces = np.asarray(geom["vertices"], dtype=np.float32), np.asarray(geom["faces"], dtype=np.uint32)
     normals = np.asarray(trimesh.Trimesh(vertices=vertices, faces=faces, process=False).vertex_normals, dtype=np.float32)
+    load_seconds = time.perf_counter() - start
     progress(0, "최종 형상에 UV 펼치기")
-    atlas = xatlas.Atlas()
-    atlas.add_mesh(vertices, faces, normals=normals)
-    pack = xatlas.PackOptions()
-    pack.resolution = texture_size
-    pack.padding = 4
-    pack.bilinear = True
-    atlas.generate(pack_options=pack)
-    mapping, atlas_faces, uv = atlas[0]
+    mapping, atlas_faces, uv, uv_report = unwrap(vertices, faces, normals, texture_size, library=xatlas)
     atlas_vertices = vertices[mapping]
+    # Same span as before the steps were split: loading, normals and the whole unwrap.
     uv_seconds = time.perf_counter() - start
     progress(20, "UV 완료 · 원본 표면에 색 맞추기")
     positions, mask = rasterize(atlas_vertices, atlas_faces, uv, texture_size)
@@ -180,7 +175,8 @@ def bake(source, geometry, output, texture_size=4096):
     export_glb_with_texture(atlas_vertices, atlas_faces, uv, base_color, mr, output,
                             normals=normals[mapping], native_pbr=True)
     report = {"version": 2, "triangles": len(atlas_faces), "textureSize": texture_size,
-              "uvSeconds": uv_seconds, "rasterSeconds": raster_seconds,
+              "uvSeconds": uv_seconds, "loadSeconds": load_seconds, "uv": uv_report,
+              "rasterSeconds": raster_seconds,
               "seconds": time.perf_counter() - start, "validTexels": len(indices),
               "fallbackTexels": fallback, "maxProjectionDistance": maximum_distance,
               "colorSpace": "sRGB", "sampling": "source-projection+sparse-trilinear"}
@@ -194,5 +190,6 @@ if __name__ == "__main__":
     parser.add_argument("--geometry", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--texture-size", type=int, default=4096, choices=(512, 1024, 2048, 4096))
+    parser.add_argument("--xatlas", type=Path, help="engines/xatlas build to unwrap with instead of the wheel")
     args = parser.parse_args()
-    bake(args.source, args.geometry, args.output, args.texture_size)
+    bake(args.source, args.geometry, args.output, args.texture_size, args.xatlas)

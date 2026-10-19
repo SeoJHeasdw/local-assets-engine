@@ -14,6 +14,7 @@ from typing import Any
 
 from .paths import (
     MODEL_VIEWER_JS, child_env, engine_bin, find_tool, trellis_generate_script, trellis_python, video_python,
+    xatlas_library,
 )
 from .materials import missing as missing_materials
 from .presets import image_models, load_presets
@@ -196,6 +197,9 @@ def build_report(*, deep: bool = True) -> dict[str, Any]:
                             f"print(','.join(n for n in {QUALITY_MODULES!r} if not u.find_spec(n)) or 'ready')")
     add("qualityProcessing", "고품질 표면 재구성·PBR 도구", ok and detail == "ready",
         detail=detail, hint="scripts/setup_trellis.sh")
+    add("uvMergeFix", "UV 펼치기 병합 수정 xatlas", xatlas_library().exists(), required=False,
+        detail="" if xatlas_library().exists() else "휠로 펼칩니다(100만 면 손도끼 UV 1,014초 → 빌드 시 147초).",
+        hint="scripts/setup_xatlas.sh (소스 약 340KB)")
     if video := presets.get("videoModel"):
         ok, detail = _run_python(video_python(),
                                 "import importlib.util as u; "

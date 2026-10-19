@@ -12,7 +12,7 @@ from PIL import Image
 
 from .. import imaging
 from ..measure import StageFailed, parse_progress, was_killed
-from ..paths import find_tool, trellis_generate_script, trellis_python
+from ..paths import find_tool, trellis_generate_script, trellis_python, xatlas_library
 from ..presets import PresetError, find_preset
 from ..runner import UnitTracker
 from .base import Recipe, bool_param, choice_param, float_param, int_param, seed_param
@@ -181,12 +181,14 @@ def finish_quality_mesh(ctx: "JobContext", p: dict[str, Any], *, concept_asset_i
             stage.run(command)
         variants.append(("game", "게임용", p["gameTextureSize"], "asset.game"))
     artifacts = []
+    # The merge-fix build when installed, else the wheel; the bake report's uv.method says which ran.
+    xatlas = ["--xatlas", xatlas_library()] if xatlas_library().exists() else []
     for name, label, size, stem in variants:
         raw_glb = mesh_dir / f"{stem}.raw.glb"
         with ctx.stage(f"texture-{name}", f"{label} UV·PBR 굽기") as stage:
             stage.run([python, workers / "quality_texture.py", "--source", source,
                        "--geometry", mesh_dir / f"surface/{name}.npz", "--output", raw_glb,
-                       "--texture-size", size])
+                       "--texture-size", size, *xatlas])
         final_glb = mesh_dir / f"{stem}.glb"
         stats_path = mesh_dir / f"{stem}.stats.json"
         with ctx.stage(f"post-{name}", f"{label} 크기·원점 정리") as stage:

@@ -375,6 +375,16 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 파일은 `mesh/asset.glb`(품질본), `asset.game.glb`(게임용), 각각의 `.raw.glb`·`.opt.glb`·
 `.stats.json`·`.raw.bake.json`, `surface/*.npz`·진단 JSON, `inspection/*-contact.png`다.
 `raw`는 현재 계약에서는 최종 재질 굽기 직후, 크기·원점 정리 전 파일을 뜻한다.
+`.raw.bake.json`의 `uvSeconds`는 원본·형상 불러오기부터 UV 펼치기 끝까지다(`loadSeconds`가 그중 불러오기·노멀).
+`uv`에는 xatlas의 메시 추가·차트 계산·패킹·출력 복사(`steps`)마다 벽시계·프로세스 CPU 초와 차트 수·차트별 면 수·
+아틀라스 크기·활용률·`texelsPerUnit`을 남긴다. `uv.method`가 펼친 xatlas다.
+`engines/xatlas/libxatlas-f700c779-merge-fast.dylib`(`scripts/setup_xatlas.sh`, 휠과 같은 소스 f700c779에
+`scripts/xatlas-f700c779-merge-fast.patch`)가 있으면 레시피가 `--xatlas`로 넘기고 `xatlas-f700c779-merge-fast`를,
+`uv.build`에 그 빌드의 `build.json`(소스 커밋·패치 SHA-256·컴파일러·옵션·내보낸 함수)을 남긴다. 이때 그 프로세스는
+휠을 불러오지 않는다. 빌드는 xatlas.h의 함수 7개만 내보낸다. 빌드가 없으면 휠 xatlas-python 0.0.11로
+`xatlas-0.0.11-staged`다. 휠은 `generate`만 내보내므로 `quality_uv.py`가 같은 확장 모듈의 `ComputeCharts`·`PackCharts`를
+바인딩과 같은 순서·옵션으로 부르고 `get_mesh`처럼 복사한다(결과 바이트 동일). 다른 바인딩 판은 `generate`로 돌아가
+합계만 남긴다. 같은 소스라도 컴파일러가 다르면 UV 바이트가 다르므로 두 경로의 결과는 같지 않다.
 `source.npz`가 유일한 감축 전 모델 원본이다. 텍스처 해상도는 아틀라스 출력 크기이며 모델이
 예측한 복셀 이상의 새 디테일을 만들어내는 값은 아니다.
 

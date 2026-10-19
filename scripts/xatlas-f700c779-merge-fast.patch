@@ -1,0 +1,413 @@
+xatlas f700c7790aaa030e794b52ba7791a05c085faf0c (the xatlas-python 0.0.11 submodule), MIT,
+Copyright (c) 2018-2020 Jonathan Young. Applied by scripts/setup_xatlas.sh.
+
+Same charts, faster: the selection order and every comparison of the original are kept, only
+the searches are replaced. With the same compiler and flags the unwrap is byte-identical to the
+unpatched source (tests/test_quality_workers.py).
+- growCharts: a heap of each chart's cheapest unclaimed candidate instead of scanning all charts
+  per added face (ties go to the lower chart index, as in the original scan).
+- createChart: faces sorted once by planar region area (descending, then index) and a cursor,
+  instead of scanning every face for the largest unclaimed region per new chart.
+- mergeCharts: after a merge only the grown chart and its edge neighbors are evaluated again,
+  from the highest index, instead of restarting the scan over every chart; a chart that failed
+  to merge fails again until it or a neighbor changes. Shared lengths are summed in the original
+  face/edge order, so the floats are the same.
+- Deleted charts are removed with one remap of face chart indices instead of one pass per chart.
+
+--- a/xatlas.cpp
++++ b/xatlas.cpp
+@@ -44,6 +44,8 @@
+ #include <condition_variable>
+ #include <mutex>
+ #include <thread>
++#include <algorithm> // merge-fast patch: heap and sort
++#include <vector> // merge-fast patch
+ #include <assert.h>
+ #include <float.h> // FLT_MAX
+ #include <limits.h>
+@@ -5349,6 +5351,7 @@
+ 		m_faceCharts.resize(faceCount);
+ 		m_faceCharts.fill(-1);
+ 		m_texcoords.resize(faceCount * 3);
++		m_seedOrderReady = false;
+ 		if (m_facesLeft == 0)
+ 			return;
+ 		// Create initial charts greedely.
+@@ -5412,42 +5415,57 @@
+ 	}
+ 
+ 	// Returns true if any of the charts can grow more.
++	struct GrowKey { float cost; uint32_t chart; };
++	static bool growKeyAfter(const GrowKey &a, const GrowKey &b) { return a.cost > b.cost || (a.cost == b.cost && a.chart > b.chart); }
++
++	// Cheapest unclaimed candidate of a chart, popping claimed tops like the original loop. False if none.
++	bool chartTop(Chart *chart, float *cost, uint32_t *face)
++	{
++		for (;;) {
++			if (chart->candidates.count() == 0)
++				return false;
++			*cost = chart->candidates.peekCost();
++			*face = chart->candidates.peekFace();
++			if (!m_data.isFaceInChart.get(*face))
++				return true;
++			chart->candidates.pop();
++		}
++	}
++
+ 	void growCharts(float threshold)
+ 	{
+ 		XA_PROFILE_START(clusteredChartsGrow)
++		std::vector<GrowKey> heap;
++		heap.reserve(m_charts.size());
++		for (uint32_t i = 0; i < m_charts.size(); i++) {
++			if (m_charts[i]->candidates.count() > 0)
++				heap.push_back({m_charts[i]->candidates.peekCost(), i});
++		}
++		std::make_heap(heap.begin(), heap.end(), growKeyAfter);
+ 		for (;;) {
+ 			if (m_facesLeft == 0)
+ 				break;
+-			// Get the single best candidate out of the chart best candidates.
+ 			uint32_t bestFace = UINT32_MAX, bestChart = UINT32_MAX;
+ 			float lowestCost = FLT_MAX;
+-			for (uint32_t i = 0; i < m_charts.size(); i++) {
+-				Chart *chart = m_charts[i];
+-				// Get the best candidate from the chart.
+-				// Cleanup any best candidates that have been claimed by another chart.
+-				uint32_t face = UINT32_MAX;
+-				float cost = FLT_MAX;
+-				for (;;) {
+-					if (chart->candidates.count() == 0)
+-						break;
+-					cost = chart->candidates.peekCost();
+-					face = chart->candidates.peekFace();
+-					if (!m_data.isFaceInChart.get(face))
+-						break;
+-					else {
+-						// Face belongs to another chart. Pop from queue so the next best candidate can be retrieved.
+-						chart->candidates.pop();
+-						face = UINT32_MAX;
+-					}
++			while (!heap.empty()) {
++				std::pop_heap(heap.begin(), heap.end(), growKeyAfter);
++				const GrowKey key = heap.back();
++				heap.pop_back();
++				float cost;
++				uint32_t face;
++				if (!chartTop(m_charts[key.chart], &cost, &face))
++					continue;
++				if (!(cost < FLT_MAX) || cost != cost)
++					continue; // The original never selects a chart whose cheapest valid cost is not < FLT_MAX.
++				if (cost != key.cost) {
++					heap.push_back({cost, key.chart});
++					std::push_heap(heap.begin(), heap.end(), growKeyAfter);
++					continue;
+ 				}
+-				if (face == UINT32_MAX)
+-					continue; // No candidates for this chart.
+-				// See if best candidate overall.
+-				if (cost < lowestCost) {
+-					lowestCost = cost;
+-					bestFace = face;
+-					bestChart = i;
+-				}
++				lowestCost = cost;
++				bestFace = face;
++				bestChart = key.chart;
++				break;
+ 			}
+ 			if (bestFace == UINT32_MAX || lowestCost > threshold)
+ 				break;
+@@ -5455,6 +5473,10 @@
+ 			chart->candidates.pop(); // Pop the selected candidate from the queue.
+ 			if (!addFaceToChart(chart, bestFace))
+ 				chart->failedPlanarRegions.push_back(m_planarCharts.regionIdFromFace(bestFace));
++			if (chart->candidates.count() > 0) {
++				heap.push_back({chart->candidates.peekCost(), bestChart});
++				std::push_heap(heap.begin(), heap.end(), growKeyAfter);
++			}
+ 		}
+ 		XA_PROFILE_END(clusteredChartsGrow)
+ 	}
+@@ -5462,6 +5484,7 @@
+ 	void resetCharts()
+ 	{
+ 		XA_PROFILE_START(clusteredChartsReset)
++		m_seedCursor = 0;
+ 		const uint32_t faceCount = m_data.mesh->faceCount();
+ 		for (uint32_t i = 0; i < faceCount; i++) {
+ 			if (m_faceCharts[i] != -1)
+@@ -5514,104 +5537,145 @@
+ 	}
+ 
+ #if XA_MERGE_CHARTS
++	// Evaluate merging chart c into a neighbor, exactly as one iteration of the original scan.
++	// Returns true if a merge happened.
++	bool tryMergeChart(int c)
++	{
++		Chart *chart = m_charts[c];
++		float externalBoundaryLength = 0.0f;
++		m_mergeTouched.clear();
++		const uint32_t faceCount = chart->faces.size();
++		for (uint32_t i = 0; i < faceCount; i++) {
++			const uint32_t f = chart->faces[i];
++			for (Mesh::FaceEdgeIterator it(m_data.mesh, f); !it.isDone(); it.advance()) {
++				const float l = m_data.edgeLengths[it.edge()];
++				if (it.isBoundary()) {
++					externalBoundaryLength += l;
++				} else {
++					const int neighborChart = m_faceCharts[it.oppositeFace()];
++					if (neighborChart == -1)
++						externalBoundaryLength += l;
++					else if (m_charts[neighborChart] != chart) {
++						if (!m_mergeTouchedFlag[neighborChart]) {
++							m_mergeTouchedFlag[neighborChart] = 1;
++							m_mergeTouched.push_back(neighborChart);
++						}
++						if ((it.isSeam() && (isNormalSeam(it.edge()) || it.isTextureSeam()))) {
++							externalBoundaryLength += l;
++						} else {
++							m_sharedBoundaryLengths[neighborChart] += l;
++						}
++						m_sharedBoundaryLengthsNoSeams[neighborChart] += l;
++						m_sharedBoundaryEdgeCountNoSeams[neighborChart]++;
++					}
++				}
++			}
++		}
++		// The original visits every cc from the highest index; untouched ones have zero shared length.
++		std::sort(m_mergeTouched.begin(), m_mergeTouched.end(), [](int a, int b) { return a > b; });
++		bool merged = false;
++		for (const int cc : m_mergeTouched) {
++			if (cc == c)
++				continue;
++			Chart *chart2 = m_charts[cc];
++			if (chart2 == nullptr)
++				continue;
++			if (m_sharedBoundaryLengths[cc] <= 0.0f)
++				continue;
++			if (dot(chart2->basis.normal, chart->basis.normal) < XA_MERGE_CHARTS_MIN_NORMAL_DEVIATION)
++				continue;
++			if (m_data.options.maxChartArea > 0.0f && chart->area + chart2->area > m_data.options.maxChartArea)
++				continue;
++			if (m_data.options.maxBoundaryLength > 0.0f && chart->boundaryLength + chart2->boundaryLength - m_sharedBoundaryLengthsNoSeams[cc] > m_data.options.maxBoundaryLength)
++				continue;
++			if (m_sharedBoundaryLengthsNoSeams[cc] > 0.0f && chart->faces.size() > 1 && chart2->faces.size() == 1 && chart2->area <= chart->area * 0.1f)
++				goto merge;
++			if (chart2->faces.size() == 2 && m_sharedBoundaryEdgeCountNoSeams[cc] >= 2)
++				goto merge;
++			if (m_sharedBoundaryLengthsNoSeams[cc] > 0.0f && equal(m_sharedBoundaryLengthsNoSeams[cc], chart2->boundaryLength, kEpsilon))
++				goto merge;
++			if (m_sharedBoundaryLengths[cc] > 0.2f * max(0.0f, chart->boundaryLength - externalBoundaryLength) ||
++				m_sharedBoundaryLengths[cc] > 0.75f * chart2->boundaryLength)
++				goto merge;
++			continue;
++		merge:
++			if (!mergeChart(chart, chart2, m_sharedBoundaryLengthsNoSeams[cc]))
++				continue;
++			merged = true;
++			break;
++		}
++		for (const int cc : m_mergeTouched) {
++			m_mergeTouchedFlag[cc] = 0;
++			m_sharedBoundaryLengths[cc] = 0.0f;
++			m_sharedBoundaryLengthsNoSeams[cc] = 0.0f;
++			m_sharedBoundaryEdgeCountNoSeams[cc] = 0;
++		}
++		return merged;
++	}
++
+ 	void mergeCharts()
+ 	{
+ 		XA_PROFILE_START(clusteredChartsMerge)
+ 		const uint32_t chartCount = m_charts.size();
+-		// Merge charts progressively until there's none left to merge.
++		m_sharedBoundaryLengths.resize(chartCount);
++		m_sharedBoundaryLengths.zeroOutMemory();
++		m_sharedBoundaryLengthsNoSeams.resize(chartCount);
++		m_sharedBoundaryLengthsNoSeams.zeroOutMemory();
++		m_sharedBoundaryEdgeCountNoSeams.resize(chartCount);
++		m_sharedBoundaryEdgeCountNoSeams.zeroOutMemory();
++		m_mergeTouchedFlag.assign(chartCount, 0);
++		std::vector<uint8_t> dirty(chartCount, 1);
++		int top = int(chartCount) - 1; // No dirty chart above this index.
+ 		for (;;) {
+ 			bool merged = false;
+-			for (int c = chartCount - 1; c >= 0; c--) {
+-				Chart *chart = m_charts[c];
+-				if (chart == nullptr)
++			for (int c = top; c >= 0; c--) {
++				if (!dirty[c])
+ 					continue;
+-				float externalBoundaryLength = 0.0f;
+-				m_sharedBoundaryLengths.resize(chartCount);
+-				m_sharedBoundaryLengths.zeroOutMemory();
+-				m_sharedBoundaryLengthsNoSeams.resize(chartCount);
+-				m_sharedBoundaryLengthsNoSeams.zeroOutMemory();
+-				m_sharedBoundaryEdgeCountNoSeams.resize(chartCount);
+-				m_sharedBoundaryEdgeCountNoSeams.zeroOutMemory();
+-				const uint32_t faceCount = chart->faces.size();
++				if (m_charts[c] == nullptr) {
++					dirty[c] = 0;
++					continue;
++				}
++				if (!tryMergeChart(c)) {
++					dirty[c] = 0;
++					continue;
++				}
++				// m_charts[c] grew; it and every chart sharing an edge with it must be evaluated again.
++				Chart *owner = m_charts[c];
++				dirty[c] = 1;
++				top = c;
++				const uint32_t faceCount = owner->faces.size();
+ 				for (uint32_t i = 0; i < faceCount; i++) {
+-					const uint32_t f = chart->faces[i];
+-					for (Mesh::FaceEdgeIterator it(m_data.mesh, f); !it.isDone(); it.advance()) {
+-						const float l = m_data.edgeLengths[it.edge()];
+-						if (it.isBoundary()) {
+-							externalBoundaryLength += l;
+-						} else {
+-							const int neighborChart = m_faceCharts[it.oppositeFace()];
+-							if (neighborChart == -1)
+-								externalBoundaryLength += l;
+-							else if (m_charts[neighborChart] != chart) {
+-								if ((it.isSeam() && (isNormalSeam(it.edge()) || it.isTextureSeam()))) {
+-									externalBoundaryLength += l;
+-								} else {
+-									m_sharedBoundaryLengths[neighborChart] += l;
+-								}
+-								m_sharedBoundaryLengthsNoSeams[neighborChart] += l;
+-								m_sharedBoundaryEdgeCountNoSeams[neighborChart]++;
+-							}
++					for (Mesh::FaceEdgeIterator it(m_data.mesh, owner->faces[i]); !it.isDone(); it.advance()) {
++						if (it.isBoundary())
++							continue;
++						const int neighborChart = m_faceCharts[it.oppositeFace()];
++						if (neighborChart >= 0 && m_charts[neighborChart] != nullptr && !dirty[neighborChart]) {
++							dirty[neighborChart] = 1;
++							top = max(top, neighborChart);
+ 						}
+ 					}
+ 				}
+-				for (int cc = chartCount - 1; cc >= 0; cc--) {
+-					if (cc == c)
+-						continue;
+-					Chart *chart2 = m_charts[cc];
+-					if (chart2 == nullptr)
+-						continue;
+-					// Must share a boundary.
+-					if (m_sharedBoundaryLengths[cc] <= 0.0f)
+-						continue;
+-					// Compare proxies.
+-					if (dot(chart2->basis.normal, chart->basis.normal) < XA_MERGE_CHARTS_MIN_NORMAL_DEVIATION)
+-						continue;
+-					// Obey max chart area and boundary length.
+-					if (m_data.options.maxChartArea > 0.0f && chart->area + chart2->area > m_data.options.maxChartArea)
+-						continue;
+-					if (m_data.options.maxBoundaryLength > 0.0f && chart->boundaryLength + chart2->boundaryLength - m_sharedBoundaryLengthsNoSeams[cc] > m_data.options.maxBoundaryLength)
+-						continue;
+-					// Merge if chart2 has a single face.
+-					// chart1 must have more than 1 face.
+-					// chart2 area must be <= 10% of chart1 area.
+-					if (m_sharedBoundaryLengthsNoSeams[cc] > 0.0f && chart->faces.size() > 1 && chart2->faces.size() == 1 && chart2->area <= chart->area * 0.1f)
+-						goto merge;
+-					// Merge if chart2 has two faces (probably a quad), and chart1 bounds at least 2 of its edges.
+-					if (chart2->faces.size() == 2 && m_sharedBoundaryEdgeCountNoSeams[cc] >= 2)
+-						goto merge;
+-					// Merge if chart2 is wholely inside chart1, ignoring seams.
+-					if (m_sharedBoundaryLengthsNoSeams[cc] > 0.0f && equal(m_sharedBoundaryLengthsNoSeams[cc], chart2->boundaryLength, kEpsilon))
+-						goto merge;
+-					if (m_sharedBoundaryLengths[cc] > 0.2f * max(0.0f, chart->boundaryLength - externalBoundaryLength) ||
+-						m_sharedBoundaryLengths[cc] > 0.75f * chart2->boundaryLength)
+-						goto merge;
+-					continue;
+-				merge:
+-					if (!mergeChart(chart, chart2, m_sharedBoundaryLengthsNoSeams[cc]))
+-						continue;
+-					merged = true;
+-					break;
+-				}
+-				if (merged)
+-					break;
++				merged = true;
++				break;
+ 			}
+ 			if (!merged)
+ 				break;
+ 		}
+-		// Remove deleted charts.
++		// Remove deleted charts: each face's chart index drops by the deleted charts below it.
++		std::vector<int> remap(chartCount, -1);
++		int kept = 0;
++		for (uint32_t c = 0; c < chartCount; c++) {
++			if (m_charts[c] != nullptr)
++				remap[c] = kept++;
++		}
++		const uint32_t faceTotal = m_faceCharts.size();
++		for (uint32_t i = 0; i < faceTotal; i++) {
++			if (m_faceCharts[i] >= 0)
++				m_faceCharts[i] = remap[m_faceCharts[i]];
++		}
+ 		for (int c = 0; c < int32_t(m_charts.size()); /*do not increment if removed*/) {
+ 			if (m_charts[c] == nullptr) {
+ 				m_charts.removeAt(c);
+-				// Update m_faceCharts.
+-				const uint32_t faceCount = m_faceCharts.size();
+-				for (uint32_t i = 0; i < faceCount; i++) {
+-					XA_DEBUG_ASSERT(m_faceCharts[i] != c);
+-					XA_DEBUG_ASSERT(m_faceCharts[i] <= int32_t(m_charts.size()));
+-					if (m_faceCharts[i] > c) {
+-						m_faceCharts[i]--;
+-					}
+-				}
+ 			} else {
+ 				m_charts[c]->id = c;
+ 				c++;
+@@ -5628,17 +5692,24 @@
+ 		chart->id = (int)m_charts.size();
+ 		m_charts.push_back(chart);
+ 		// Pick a face not used by any chart yet, belonging to the largest planar region.
+-		chart->seed = 0;
+-		float largestArea = 0.0f;
+-		for (uint32_t f = 0; f < m_data.mesh->faceCount(); f++) {
+-			if (m_data.isFaceInChart.get(f))
+-				continue;
+-			const float area = m_planarCharts.regionArea(m_planarCharts.regionIdFromFace(f));
+-			if (area > largestArea) {
+-				largestArea = area;
+-				chart->seed = f;
++		// m_seedOrder lists faces with area > 0 by area descending, then index, so the first unclaimed
++		// entry is the original scan's pick. Claimed faces stay claimed until resetCharts.
++		if (!m_seedOrderReady) {
++			m_seedOrder.clear();
++			for (uint32_t f = 0; f < m_data.mesh->faceCount(); f++) {
++				const float area = m_planarCharts.regionArea(m_planarCharts.regionIdFromFace(f));
++				if (area > 0.0f)
++					m_seedOrder.push_back(f);
+ 			}
++			std::stable_sort(m_seedOrder.begin(), m_seedOrder.end(), [this](uint32_t a, uint32_t b) {
++				return m_planarCharts.regionArea(m_planarCharts.regionIdFromFace(a)) > m_planarCharts.regionArea(m_planarCharts.regionIdFromFace(b));
++			});
++			m_seedOrderReady = true;
++			m_seedCursor = 0;
+ 		}
++		while (m_seedCursor < m_seedOrder.size() && m_data.isFaceInChart.get(m_seedOrder[m_seedCursor]))
++			m_seedCursor++;
++		chart->seed = m_seedCursor < m_seedOrder.size() ? m_seedOrder[m_seedCursor] : 0;
+ 		addFaceToChart(chart, chart->seed);
+ 		// Grow the chart as much as possible within the given threshold.
+ 		for (;;) {
+@@ -6105,8 +6176,13 @@
+ 	Array<float> m_sharedBoundaryLengths;
+ 	Array<float> m_sharedBoundaryLengthsNoSeams;
+ 	Array<uint32_t> m_sharedBoundaryEdgeCountNoSeams;
++	std::vector<int> m_mergeTouched;
++	std::vector<uint8_t> m_mergeTouchedFlag;
+ #endif
+ 	bool m_placingSeeds;
++	std::vector<uint32_t> m_seedOrder;
++	size_t m_seedCursor = 0;
++	bool m_seedOrderReady = false;
+ };
+ 
+ struct ChartGeneratorType
