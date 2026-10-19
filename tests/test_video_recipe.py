@@ -83,7 +83,7 @@ def test_distilled_choice_borrows_only_the_transformer_and_pins_it():
     assert (model["steps"], model["guidance"], model["negativePrompt"]) == (3, 1.0, "")
     # 원본 모델은 통째 복원 그대로다. 타일 복원은 고른 모델에만 붙는다.
     assert "vaeTiling" not in base and "mpsHighWatermarkRatio" not in base
-    assert model["vaeTiling"] == {"tile": 512, "overlap": 128}
+    assert model["vaeTiling"] == {"tile": 704, "overlap": 320}
 
 
 def test_tiled_choice_differs_from_the_original_only_in_how_it_decodes():
@@ -239,7 +239,7 @@ def test_the_worker_request_carries_the_distilled_sampler_and_tiling(fake_engine
     assert sent["transformer"]["repo"] == "FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers"
     assert sent["sampler"]["denoisingSteps"] == [1000, 757, 522] and sent["steps"] == 3
     assert sent["guidance"] == 1.0 and sent["negativePrompt"] == ""
-    assert sent["vaeTiling"] == {"tile": 512, "overlap": 128} and sent["mpsHighWatermarkRatio"] == 1.0
+    assert sent["vaeTiling"] == {"tile": 704, "overlap": 320} and sent["mpsHighWatermarkRatio"] == 1.0
     assert job["assets"][0]["meta"]["model"] == FASTWAN
 
     job = runner.run_job(runner.create("text-to-video", {

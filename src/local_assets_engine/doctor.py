@@ -267,9 +267,9 @@ def build_report(*, deep: bool = True) -> dict[str, Any]:
         high_resolution = video["width"] * video["height"] >= 1280 * 704
         memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
         if video.get("vaeTiling"):
-            # 타일 복원 기본값은 같은 기기에서 5초 720p를 최대 30.4GiB로 끝냈다(DECISIONS FastWan 절).
+            # 타일 복원 기본값은 같은 기기에서 5초 720p를 최대 30.6GiB로 끝냈다(DECISIONS FastWan 절).
             add("videoMemoryBudget", "영상 기본 품질의 메모리 여유", True, required=False,
-                detail=f"{video['vaeTiling']['tile']}px 타일 복원")
+                detail=f"{video['vaeTiling']['tile']}px 타일·겹침 {video['vaeTiling']['overlap']}px 복원")
         else:
             add("videoMemoryBudget", "영상 기본 품질의 메모리 여유", not (high_resolution and memory <= 36 * 2**30),
                 required=False, detail="준비 상태와 실제 생성 안정성은 다릅니다.",

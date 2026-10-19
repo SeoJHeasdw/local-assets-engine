@@ -172,7 +172,7 @@ Qwen3-Image는 오픈웨이트가 없다(2026-09-16 조회에서 저장소 없�
 3. `npm run doctor`에서 Wan2.2 실행 환경 항목이 ✓인지 본다. "영상 생성"은 기본 모델이 쓰는 6단계의 DiT까지 받아야 ✓가
    된다. 가중치 항목이 ✗이면 빠진 파일 이름이 함께 나온다.
 4. 첫 측정. 6단계까지 마친 뒤 같은 설명·시드로 텍스트 모드와 컨셉 이미지→영상을 한 번씩 만든다. 기본 모델(FastWan)로
-   5초 한 편에 13~14분 걸린다. 앱의 환경 화면 → 측정 기록이나 `npm run bench`로
+   5초 한 편에 13~16분 걸린다. 앱의 환경 화면 → 측정 기록이나 `npm run bench`로
    단계별 시간과 최대 메모리를 본다.
    ```bash
    .venv/bin/python -m local_assets_engine run text-to-video --params '{"subject":"a red fox in a snowy pine forest",

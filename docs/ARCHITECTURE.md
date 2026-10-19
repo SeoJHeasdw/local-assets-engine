@@ -618,7 +618,7 @@ GLB +Z). 사진처럼 비스듬히 누운 도구·무기에 쓴다. 세운 뒤�
    | --- | --- |
    | `transformer: {repo, revision}` | 같은 구조의 DiT만 이 스냅샷에서 불러온다. 문장 인코더·VAE·설정은 `repo`·`revision`의 것을 쓴다. 두 스냅샷 모두 완전해야 시작한다(빌린 쪽은 `transformer/`만 본다) |
    | `sampler: {kind: "dmd", denoisingSteps, shift}` | 파이프라인의 스케줄러를 DMD 샘플러로 바꾼다. `FlowMatchEulerDiscreteScheduler(shift)` 학습 일정에서 `1000 − step` 자리의 timestep을 쓰고, 매 스텝 x0 = x − σ·v, 마지막이 아니면 다음 σ로 새 잡음과 섞는다. 다시 섞을 잡음은 처음 잡음을 뽑은 CPU 생성기에서 이어 뽑는다. CFG는 없다(`guidance` 1.0) |
-   | `vaeTiling: {tile, overlap}` | 복원 단계만 같은 모양의 타일로 나눠 복원한다(32의 배수). 축마다 `tile` 이하에서 가장 적은 수의 타일을 고르고, 이웃과 정확히 `overlap`만큼 겹치도록 타일 길이를 줄여 고르게 놓는다(1280×704 → 512×416 타일 3×2). 타일 안은 diffusers 0.40.0 `tiled_decode`와 같은 순서(프레임별 `post_quant_conv` → 캐시를 쓰는 decoder → `unpatchify`)이고, 끝난 타일은 곧바로 CPU로 옮겨 겹침마다 합이 1인 선형 가중치로 섞은 뒤 [-1, 1]로 자른다. 이미지→영상의 첫 프레임 인코딩은 통째로 한다. 통째 복원과 픽셀이 조금 다르다 |
+   | `vaeTiling: {tile, overlap}` | 복원 단계만 같은 모양의 타일로 나눠 복원한다(32의 배수). 축마다 `tile` 이하에서 가장 적은 수의 타일을 고르고, 이웃과 정확히 `overlap`만큼 겹치도록 타일 길이를 줄여 고르게 놓는다. 화면이 `tile` 이하인 축은 나누지 않는다(1280×704에 기본 704/320이면 높이 전체를 덮는 640×704 타일 3×1이라 가로 이음매가 없다). 타일 안은 diffusers 0.40.0 `tiled_decode`와 같은 순서(프레임별 `post_quant_conv` → 캐시를 쓰는 decoder → `unpatchify`)이고, 끝난 타일은 곧바로 CPU로 옮겨 겹침마다 합이 1인 선형 가중치로 섞은 뒤 [-1, 1]로 자른다. 이미지→영상의 첫 프레임 인코딩은 통째로 한다. 통째 복원과 픽셀이 조금 다르다 |
    | `mpsLowWatermarkRatio` | worker 시작 전에 `PYTORCH_MPS_LOW_WATERMARK_RATIO`로 넣는다(0보다 크고 1.7 이하). 이 선을 넘으면 PyTorch가 캐시를 놓고 명령을 일찍 내보낸다. 높은 상한은 기본(1.7)이라 메모리 부족으로 멈추지 않는다. 출력은 같다. 실제 값은 `result.json`의 `model.mpsWatermarks`, 단계별 MPS 할당은 `mpsMemory` |
 5. worker가 `video/video.mp4`(H.264, CRF·프리셋은 모델 설정의 `encode`), `first.png`·`middle.png`·`last.png`,
    `result.json`(보낸 값 `sent`, 단계별 초, 스텝별 초, MPS 드라이버 최대 할당, 단계 경계의 MPS 할당 `mpsMemory`, 버전)을 쓴다.

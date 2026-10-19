@@ -128,12 +128,15 @@ def test_distilled_requests_keep_their_steps_without_cfg_and_tiles_stay_on_the_v
         path.write_text(json.dumps(request(tmp_path, **bad)))
         with pytest.raises(SystemExit, match=message):
             worker.load_request(path)
-    path.write_text(json.dumps(request(tmp_path, **DMD, vaeTiling={"tile": 512, "overlap": 128})))
+    path.write_text(json.dumps(request(tmp_path, **DMD, vaeTiling={"tile": 704, "overlap": 320})))
     assert worker.load_request(path)["sampler"]["kind"] == "dmd"
 
 
 def test_equal_tiles_cover_the_frame_with_exactly_the_requested_overlap():
-    # 1280×704는 latent 80×44. 512px·겹침 128px이면 가로 32×3, 세로 26×2 한 가지 모양이다.
+    # 1280×704는 latent 80×44. 기본 704px·겹침 320px이면 높이 전체를 덮는 40×44 세로 띠 3개라 가로 이음매가 없다.
+    assert worker.tile_layout(80, 44, 20) == (40, [0, 20, 40])
+    assert worker.tile_layout(44, 44, 20) == (44, [0])
+    # 512px·겹침 128px이면 가로 32×3, 세로 26×2 한 가지 모양이다.
     assert worker.tile_layout(80, 32, 8) == (32, [0, 24, 48])
     assert worker.tile_layout(44, 32, 8) == (26, [0, 18])
     assert worker.tile_layout(18, 32, 8) == (18, [0])  # 타일보다 작으면 통째

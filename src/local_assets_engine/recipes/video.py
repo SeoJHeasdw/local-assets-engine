@@ -175,7 +175,8 @@ def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
         ("video", f"영상 생성 ({model['label']})", "denoise",
          f"{p['width']}×{p['height']} · {p['frames']}프레임 · {p['steps']}스텝"),
         ("video-decode", f"프레임 복원 ({model['label']})", "decode",
-         f"{model['vaeTiling']['tile']}px 타일" if model.get("vaeTiling") else "통째 복원"),
+         f"{model['vaeTiling']['tile']}px 타일·겹침 {model['vaeTiling']['overlap']}px" if model.get("vaeTiling")
+         else "통째 복원"),
     ):
         with ctx.stage(name, label) as stage:
             stage.progress(0, detail, force=True)

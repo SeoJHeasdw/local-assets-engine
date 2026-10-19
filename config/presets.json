@@ -1126,7 +1126,7 @@
   "videoModel": {
     "id": "fastwan2.2-ti2v-5b",
     "label": "FastWan2.2 TI2V 5B (3스텝)",
-    "hint": "Wan2.2 TI2V 5B를 3스텝으로 증류한 판. 5초 720p를 약 13~14분에, 복원은 512px 타일",
+    "hint": "Wan2.2 TI2V 5B를 3스텝으로 증류한 판. 5초 720p를 약 13~16분에, 복원은 화면 높이의 세로 띠 3개",
     "repo": "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
     "revision": "b8fff7315c768468a5333511427288870b2e9635",
     "transformer": {
@@ -1143,8 +1143,8 @@
       "shift": 5.0
     },
     "vaeTiling": {
-      "tile": 512,
-      "overlap": 128
+      "tile": 704,
+      "overlap": 320
     },
     "mpsHighWatermarkRatio": 1.0,
     "width": 1280,
@@ -1195,7 +1195,7 @@
     {
       "id": "wan2.2-ti2v-5b-tiled",
       "label": "Wan2.2 TI2V 5B (타일 복원)",
-      "hint": "원본과 같은 50스텝·CFG 5. 복원만 512px 타일로 나눠 36GB 안에서",
+      "hint": "원본과 같은 50스텝·CFG 5. 복원만 화면 높이의 세로 띠 3개로 나눠 36GB 안에서",
       "repo": "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
       "revision": "b8fff7315c768468a5333511427288870b2e9635",
       "license": "Apache-2.0",
@@ -1203,8 +1203,8 @@
       "dtype": "bfloat16",
       "vaeDtype": "float32",
       "vaeTiling": {
-        "tile": 512,
-        "overlap": 128
+        "tile": 704,
+        "overlap": 320
       },
       "mpsHighWatermarkRatio": 1.0,
       "width": 1280,
