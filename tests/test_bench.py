@@ -54,3 +54,62 @@ def test_video_and_quality_stages_separate_actual_cost_conditions(tmp_path):
     other = {"params": {"pipelineType": "512", "targetFaces": 10000, "textureSize": 1024}}
     for name in ("surface", "texture-master", "post-master", "optimize-master"):
         assert variant(master, stage(name, 1)) != variant(other, stage(name, 1))
+
+
+def test_rows_carry_the_machine_wide_memory_that_decides_whether_36gb_held(tmp_path):
+    store = JobStore(tmp_path)
+    params = {"pipelineType": "1024", "textureSize": 4096}
+    gib = 2**30
+    for seconds, system in [(1205.3, {"peakSwapBytes": 18 * gib, "minFreePercent": 9, "peakTreeRssBytes": 15 * gib}),
+                            (1472.2, {"peakSwapBytes": 0, "minFreePercent": 31}), (1338.7, None)]:
+        job = store.create("image-to-3d", params, "t")
+        record = {**stage("mesh", seconds, 37 * gib), "system": system}
+        store.update(job["id"], lambda j, r=record: j.update(state="done", stages=[r]))
+    [row] = bench_rows(store)
+    assert (row["maxPeakMemoryBytes"], row["maxPeakSwapBytes"], row["minFreePercent"]) == (37 * gib, 18 * gib, 9)
+    assert (row["runs"], row["systemRuns"], row["differs"]) == (3, 2, None)
+
+
+def test_rows_with_the_same_label_say_what_sets_them_apart(tmp_path):
+    store = JobStore(tmp_path)
+    config = {"id": "flux2-klein-4b", "repo": "black-forest-labs/FLUX.2-klein-4B", "quantize": 8}
+    base = {"imageModel": "flux2-klein-4b", "width": 1024, "height": 1024, "count": 1}
+    for recipe, params in [("image", {**base, "imageModelConfig": config}), ("image", base),
+                           ("text-to-3d", {**base, "imageModelConfig": config})]:
+        job = store.create(recipe, params, "t")
+        store.update(job["id"], lambda j: j.update(state="done", stages=[stage("generate", 20)]))
+    mesh = {"repo": "microsoft/TRELLIS.2-4B", "revision": "af44b45f2e35a493886929c6d786e563ec68364d"}
+    for config_revision in (mesh, {**mesh, "revision": "0123456789abcdef0123456789abcdef01234567"}):
+        job = store.create("image-to-3d", {"pipelineType": "1024", "textureSize": 4096,
+                                           "meshModelConfig": config_revision}, "t")
+        store.update(job["id"], lambda j: j.update(state="done", stages=[stage("mesh", 600)]))
+    rows = bench_rows(store)
+    generate = [row for row in rows if row["stage"] == "generate"]
+    assert len({row["variant"] for row in generate}) == 1 and len(generate) == 3
+    notes = sorted(row["differs"] for row in generate)
+    assert notes[0].startswith("image · imageModelConfig #") and notes[1] == "image · imageModelConfig 없음"
+    assert notes[2].startswith("text-to-3d · imageModelConfig #")
+    meshes = sorted(row["differs"] for row in rows if row["stage"] == "mesh")
+    assert meshes == ["meshModelConfig.revision 01234567", "meshModelConfig.revision af44b45f"]
+
+
+def test_the_cli_table_keeps_columns_aligned_with_korean_text():
+    from local_assets_engine.cli import _width, bench_table
+
+    gib = 2**30
+    rows = [{"stage": "mesh", "variant": "1024 · tex 4096", "differs": "image-to-3d", "runs": 2,
+             "medianSeconds": 1338.7, "maxSeconds": 1472.2, "maxPeakMemoryBytes": 37 * gib,
+             "maxPeakSwapBytes": 18 * gib, "minFreePercent": 9, "systemRuns": 1},
+            {"stage": "previz", "variant": "eevee · 960x540 · 샷 6", "differs": None, "runs": 1,
+             "medianSeconds": 20.3, "maxSeconds": 20.3, "maxPeakMemoryBytes": None,
+             "maxPeakSwapBytes": None, "minFreePercent": None, "systemRuns": 0}]
+    lines = bench_table(rows).splitlines()
+    assert "스왑 최대(GB)" in lines[0] and "여유 최저(%)" in lines[0]
+    assert "18.00*" in lines[1] and " 9*" in lines[1] and lines[1].endswith("image-to-3d")
+    assert lines[-1].startswith("* ")
+    # 오른쪽 정렬한 숫자 열(최대 메모리)의 끝이 줄마다 같은 화면 칸에 온다.
+    def end(line, cell):
+        return _width(line[:line.index(cell) + len(cell)])
+
+    assert end(lines[0], "최대 메모리(GB)") == end(lines[1], "37.00")
+    assert end(lines[0], "횟수") == end(lines[1], " 2 ") - 1 == end(lines[2], " 1 ") - 1

@@ -26,6 +26,7 @@
 | `src/local_assets_engine/imaging.py` | 모델 없는 이미지 후처리: 캔버스 맞춤, 영상 첫 프레임 자르기, 픽셀화, 자동 검사 |
 | `presets.py`, `config/presets.json` | 이미지·영상 모델, 종류 프리셋, 3D 기본값, 영상 카메라 선택지 |
 | `doctor.py`, `bench.py`, `cli.py` | 진단, 측정 요약, 명령줄 |
+| `fingerprint.py`, `electron-app/main/fingerprint.mjs` | 엔진 코드 지문(`health.build`). 두 구현이 같은 값을 낸다 |
 | `estimates.py` | 같은 생성 조건의 성공 기록 중앙값과 대기열 완료 예상 |
 | `electron-app/renderer/library-batch.js` | 에셋 다중 선택, 일괄 정리, 작업 단위 휴지통 확인 |
 | `electron-app/main/` | 엔진 수명(`engine.mjs`), 창, IPC, 서비스 조립 |
@@ -47,7 +48,17 @@ javis · CLI   ──HTTP───▶        │
 ```
 
 - 앱은 이미 응답하는 엔진이 있으면 그대로 쓰고, 직접 띄운 엔진만 앱이 끝날 때 끈다.
-  그래서 레시피를 고친 뒤에는 떠 있던 엔진을 끄고 앱을 다시 열어야 새 코드가 올라온다.
+- 엔진은 시작할 때 `src/local_assets_engine` 아래 파일과 `config/presets.json`의 내용 지문(경로 순서로 파일별
+  SHA-256을 이어 해시한 앞 16자리, `__pycache__`·`.pyc`·점 파일 제외)을 `health.build`에 낸다. `version`은 고정 값이라
+  코드가 바뀐 엔진을 가려내지 못하기 때문이다. 앱(`main/fingerprint.mjs`)과 CLI(`fingerprint.py`)는 같은 계산으로
+  저장소의 지금 지문을 구한다. 앱은 연결할 때, CLI의 `run`은 작업을 넣기 전에 비교한다.
+- 지문이 다르거나 없으면(이전 엔진) 앱은 그 엔진이 한가할 때(`busy` 거짓)만 다시 시작을 묻는다. 바쁘면 묻지 않고
+  기다렸다가 작업이 끝난 뒤 5초 감시에서 한 번 묻는다. 동의하면 `POST /api/shutdown`으로 엔진이 스스로 끝나게 하고
+  `health`가 끊긴 뒤 저장소 코드로 새로 띄운다. 앱이 띄우지 않은 엔진도 같다. 엔진은 작업 제출과 같은 잠금 안에서
+  진행·대기 작업이 없는지 보고 새 작업을 닫는다. 그사이 들어온 작업이 있으면 409로 거절하고 계속 돌며, 끄기로 한 뒤의
+  제출은 400으로 받지 않는다(기록이 생기지 않는다). 그대로 쓰기를 고르면 환경
+  화면에 다른 코드의 엔진이라고 표시한다. CLI는 경고하고 `stop-engine`(같은 API)을 알려 줄 뿐 엔진을 바꾸지 않는다.
+  앱을 연 동안 코드를 고친 것은 다음 연결에서 가려낸다.
 - 화면(HTML·JS·CSS)은 엔진이 저장소에서 바로 내보내며 `Cache-Control: no-store`를 붙이고, 앱도
   화면을 띄울 때마다 창 캐시를 비운다. 작업 결과(`/files/`)와 벤더 스크립트는 캐시를 허용한다.
 - 창의 기본 앱 열기는 작업 폴더 안의 `.blend`만 받는다(`assets:open-blend`).
@@ -98,13 +109,14 @@ javis · CLI   ──HTTP───▶        │
 
 | 메서드·경로 | 내용 |
 | --- | --- |
-| `GET /api/health` | `{ok, engine: "assets", version, contract: 0, busy, busyBy?, currentJob, outputDir}`. `contract`는 지키는 엔진 계약 버전. `currentJob`은 이 출력 저장소에서 살아 있는 프로세스가 돌리는 작업(독립 CLI 포함)의 ID. `busy`는 그 작업이 있거나, 기록에 없는 누군가가 기기의 생성 차선 잠금(`generation.lock`)을 쥐고 있으면 참이다. 다른 체크아웃의 엔진, 제어 프로세스를 잃고 남은 단계가 여기에 걸리며 그때 `busyBy`가 `lane:generation.lock`이다 |
+| `GET /api/health` | `{ok, engine: "assets", version, contract: 0, busy, busyBy?, currentJob, outputDir, build: {fingerprint, root}}`. `contract`는 지키는 엔진 계약 버전. `build`는 엔진이 시작할 때 불러온 코드의 지문과 그 체크아웃 경로(위 프로세스 구조). `currentJob`은 이 출력 저장소에서 살아 있는 프로세스가 돌리는 작업(독립 CLI 포함)의 ID. `busy`는 그 작업이 있거나, 기록에 없는 누군가가 기기의 생성 차선 잠금(`generation.lock`)을 쥐고 있으면 참이다. 다른 체크아웃의 엔진, 제어 프로세스를 잃고 남은 단계가 여기에 걸리며 그때 `busyBy`가 `lane:generation.lock`이다 |
 | `GET /api/recipes` | 받는 일의 목록: `{recipes: [{name, label, paramsSchema, needsReview}]}` |
+| `POST /api/shutdown` | 진행·대기 작업이 없고 `busy`가 거짓일 때만 새 작업을 닫고 응답 뒤 엔진을 끝낸다(`{ok: true}`). 바쁘면 409와 그 작업, `serve`로 띄우지 않은 앱 객체는 503 |
 | `GET /api/doctor?deep=true` | 진단. `deep`은 하위 프로세스 검사(MPS, TRELLIS Metal)를 포함. 별도 프로세스(`doctor --json`)에서 돌려 결과만 받는다. 엔진 안에서 돌리면 가중치 파일 검사의 메모리(약 50MB → 400MB)가 재시작 전까지 남았다 |
 | `POST /api/uploads` | PNG/JPG/WEBP 바이트를 검증·정규화하고 로컬 이미지 ID 반환 |
 | `GET /uploads/{id}` | 해당 이미지 PNG. ID로만 조회, 경로 입력 불가 |
 | `GET /api/presets` | `config/presets.json` |
-| `GET /api/bench` | 단계·조건별 소요 시간과 최대 메모리 |
+| `GET /api/bench` | 단계·조건별 줄: `{rows: [{stage, label, variant, differs, runs, medianSeconds, maxSeconds, maxPeakMemoryBytes, maxPeakSwapBytes, minFreePercent, systemRuns}]}`. 아래 단계와 측정 참고 |
 | `GET /api/estimates` | 진행·대기 작업별 표본 수·처리 중앙값·남은 시간·대기 시간·완료 예상(초), 추정 불가는 null |
 | `GET /api/jobs?limit=100` | 최근 작업 |
 | `POST /api/jobs` | `{recipe, params}`를 검증해 대기열에 넣는다. 입력 오류는 400 |
@@ -124,7 +136,8 @@ javis · CLI   ──HTTP───▶        │
 `health`의 `engine`·`contract`, `/api/recipes`, 작업 API(`/api/jobs`와 그 아래 `cancel`·`review`), 작업 기록의
 `dir`·`findings`·`errorCode`, `selftest` 레시피는 arkAgent가 tts·music·assets 엔진에 똑같이 요구하는 계약이다.
 원문은 `arkAgent/docs/ENGINE-CONTRACT.md`이고, 엔진을 띄운 뒤 `uv run --project <arkAgent 경로> ark-engine-check
-http://127.0.0.1:47831`로 확인한다. 검사는 `selftest`만 쓰므로 모델을 올리지 않는다. 나머지 API는 이 엔진 고유다.
+http://127.0.0.1:47831`로 확인한다. 검사는 `selftest`만 쓰므로 모델을 올리지 않는다. 나머지 API와 `health`의 `build`
+같은 추가 필드는 이 엔진 고유다.
 
 Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가 요청과 다르면 403으로
 거절한다. `Origin: null`과 다른 사이트의 Fetch Metadata도 거절한다. Origin 없는 로컬 CLI는 지원한다.
@@ -331,6 +344,11 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
   제어 스레드로 전달하고 출력 파이프를 계속 비운 뒤 단계를 정리한다.
 - 측정 집계는 영상 모델·리비전·크기·프레임·스텝·CFG와 3D 면 수·텍스처·크기 조건을 나눈다.
   과거 수집기는 다운로드 진행 줄을 숨겼으므로 필드 없는 이전 기록은 예상 시간 표본에서 제외한다.
+- 집계 줄(`bench`)은 단계 footprint 최대와 따로 단계 `system`의 스왑 최대(`maxPeakSwapBytes`)·남은 비율 최저
+  (`minFreePercent`)와 그 표본이 있는 실행 수(`systemRuns`)를 낸다. 표본은 2026-10-16 이후 기록에만 있어 일부 실행의
+  값일 수 있고, 표·화면은 그때 `*`를 붙인다. 줄은 레시피와 실행 조건 스냅샷(모델 설정·리비전 포함)까지 나누므로 같은
+  단계·라벨이 여러 줄이면 `differs`에 줄마다 다른 값을 짧게 적는다(레시피 먼저, 설정은 `키.하위키 값`, 없는 값은
+  `없음`, 커밋 해시는 8자리, 객체·목록은 짧은 해시, 셋까지). 라벨이 하나뿐인 줄은 `null`이다.
 
 ## 3D 계약
 

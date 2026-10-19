@@ -790,7 +790,8 @@ function doctorHtml(report, info) {
     return `<li class="check ${kind}"><span class="mark">${check.ok ? "✓" : check.required ? "✗" : "!"}</span>
       <div>${escapeHtml(check.label)}${note ? `<small>${escapeHtml(note)}</small>` : ""}</div></li>`;
   }).join("");
-  const engine = info?.url ? ` · 엔진 ${info.url}${info.owned ? "" : " (앱 밖에서 실행 중)"}` : "";
+  const stale = info?.stale ? ` · 저장소 코드와 다른 엔진(${info.stale.running || "지문 없음"} ≠ ${info.stale.expected}). 앱을 다시 열면 다시 시작을 묻습니다` : "";
+  const engine = info?.url ? ` · 엔진 ${info.url}${info.owned ? "" : " (앱 밖에서 실행 중)"}${stale}` : "";
   return `<p class="hint">${escapeHtml(`${report.machine} · 메모리 ${Math.round(report.memoryBytes / 2 ** 30)}GB${engine}`)}</p>
     <div class="capabilities" style="margin-top: 12px">${capabilities}</div>
     <ul class="checks">${checks}</ul>`;
@@ -798,12 +799,18 @@ function doctorHtml(report, info) {
 
 function benchHtml(rows) {
   if (!rows.length) return `<div class="empty" style="margin-top: 12px">완료된 작업이 생기면 단계별 기록이 쌓입니다.</div>`;
+  // 기기 전체 메모리(스왑·여유)는 표본이 있는 실행만의 값이다. 일부 실행만 있으면 표시한다.
+  const sampled = (text, row) => (text === "–" || row.systemRuns >= row.runs ? text
+    : `<span data-tip="${escapeHtml(`기기 메모리 표본 ${row.systemRuns}/${row.runs}회`)}">${text}*</span>`);
+  const swap = (bytes) => (bytes === 0 ? "0 B" : formatBytes(bytes ?? NaN));
   return `<div class="table-wrap"><table>
-    <thead><tr><th>단계</th><th>조건</th><th>횟수</th><th>중앙값</th><th>최대</th><th>최대 메모리</th></tr></thead>
+    <thead><tr><th>단계</th><th>조건</th><th>횟수</th><th>중앙값</th><th>최대</th><th>최대 메모리</th><th>스왑 최대</th><th>여유 최저</th></tr></thead>
     <tbody>${rows.map((row) => `<tr>
-      <td>${escapeHtml(row.label)}</td><td>${escapeHtml(row.variant || "–")}</td><td class="num">${row.runs}</td>
+      <td>${escapeHtml(row.label)}</td><td>${escapeHtml(row.variant || "–")}${row.differs ? `<small class="bench-differs">${escapeHtml(row.differs)}</small>` : ""}</td>
+      <td class="num">${row.runs}</td>
       <td class="num">${formatDuration(row.medianSeconds)}</td><td class="num">${formatDuration(row.maxSeconds)}</td>
-      <td class="num">${formatBytes(row.maxPeakMemoryBytes)}</td></tr>`).join("")}</tbody>
+      <td class="num">${formatBytes(row.maxPeakMemoryBytes)}</td><td class="num">${sampled(swap(row.maxPeakSwapBytes), row)}</td>
+      <td class="num">${sampled(row.minFreePercent == null ? "–" : `${row.minFreePercent}%`, row)}</td></tr>`).join("")}</tbody>
   </table></div>`;
 }
 

@@ -1,11 +1,12 @@
-import { createEngineService, DEFAULT_PORT, shouldStopEngine } from "./engine.mjs";
+import { createEngineService, DEFAULT_PORT, restartRefusal, shouldStopEngine, staleQuestion } from "./engine.mjs";
 import { createIpcService } from "./ipc.mjs";
 import { ENGINE_PYTHON, ROOT } from "./paths.mjs";
 import { createWindowService } from "./window.mjs";
 
 // Electron 객체는 여기서만 들어온다. 서비스는 Node 테스트에서도 그대로 돌 수 있다.
-export function createStudio({ app, BrowserWindow, dialog, ipcMain, shell, session = null, engine = null }) {
-  const state = { mainWindow: null, engineUrl: null, engineOwned: false, outputDir: null, busyJob: null };
+export function createStudio({ app, BrowserWindow, dialog, ipcMain, shell, session = null, engine = null, watchMs = 5000 }) {
+  const state = { mainWindow: null, engineUrl: null, engineOwned: false, outputDir: null, busyJob: null,
+    engineBusy: false, engineStale: null };
   let healthTimer = null;
   const engineService = engine || createEngineService({
     python: ENGINE_PYTHON,
@@ -15,15 +16,39 @@ export function createStudio({ app, BrowserWindow, dialog, ipcMain, shell, sessi
   });
   const { createWindow, showStartup, showStudio } = createWindowService({ BrowserWindow, app, state, session });
 
+  function adopt({ url, owned, health, stale = null }) {
+    Object.assign(state, { engineUrl: url, engineOwned: owned, outputDir: health.outputDir,
+      busyJob: health.currentJob || null, engineBusy: Boolean(health.busy), engineStale: stale });
+  }
+
+  // 떠 있던 엔진의 코드가 저장소와 다르면 다시 시작을 묻는다. 엔진이 한가할 때만 묻고, 바쁘면 작업이
+  // 끝난 뒤 감시에서 묻는다. 한 엔진에 한 번만 묻는다. 화면을 시작 화면으로 바꿨으면 참을 돌려준다.
+  async function offerRestart() {
+    const stale = state.engineStale;
+    if (!stale || stale.asked || state.engineBusy || !state.mainWindow || !dialog) return false;
+    stale.asked = true;
+    const { response } = await dialog.showMessageBox(state.mainWindow, staleQuestion(stale));
+    if (response !== 0) return false;
+    await showStartup();
+    const result = await engineService.restart();
+    if (result.restarted) {
+      adopt(result);
+    } else {
+      if (result.reason === "busy") stale.asked = false;
+      await dialog.showMessageBox(state.mainWindow, restartRefusal(result));
+    }
+    return true;
+  }
+
   let connecting = null;
   function connect() {
     connecting ||= (async () => {
       await showStartup();
       try {
-        const { url, owned, health } = await engineService.start();
-        Object.assign(state, { engineUrl: url, engineOwned: owned, outputDir: health.outputDir });
+        adopt(await engineService.start());
+        await offerRestart();
         watchEngine();
-        await showStudio(url);
+        await showStudio(state.engineUrl);
         return { ok: true };
       } catch (error) {
         await showStartup(error.message);
@@ -39,8 +64,16 @@ export function createStudio({ app, BrowserWindow, dialog, ipcMain, shell, sessi
   function watchEngine() {
     clearInterval(healthTimer);
     healthTimer = setInterval(async () => {
-      state.busyJob = (await engineService.health())?.currentJob || null;
-    }, 5000);
+      const health = await engineService.health();
+      state.busyJob = health?.currentJob || null;
+      state.engineBusy = Boolean(health?.busy);
+      if (!health || connecting) return;
+      try {
+        if (await offerRestart()) await showStudio(state.engineUrl);
+      } catch (error) {
+        await showStartup(error.message);
+      }
+    }, watchMs);
     healthTimer.unref?.();
   }
 

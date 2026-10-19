@@ -30,7 +30,7 @@ def run(ctx):
     with ctx.stage('dummy','dummy') as stage:
         stage.run([sys.executable,'-c',{child!r}])
 RECIPES['dummy']=Recipe('dummy','dummy',lambda p,a,b: ({{}},'dummy'),run)
-cli._server_running=lambda: False
+cli._server_health=lambda: None
 sys.exit(cli._run('dummy','{{}}'))
 '''
     parent = subprocess.Popen([sys.executable, "-c", script],
@@ -74,7 +74,7 @@ sys.exit(cli._run('dummy','{{}}'))
 def test_server_backed_cli_interrupt_requests_cancel_and_waits(monkeypatch):
     calls = []
     job = {"id": "20261004-000000-abcd", "state": "cancelled", "error": None, "assets": [], "stages": []}
-    monkeypatch.setattr(cli, "_server_running", lambda: True)
+    monkeypatch.setattr(cli, "_server_health", lambda: {"ok": True})
     def api(method, path, payload=None, timeout=5):
         calls.append((method, path))
         return job
@@ -115,7 +115,7 @@ runner.generation_lock_path=lambda: Path({str(machine)!r})
 def run(ctx):
     with ctx.stage('dummy','dummy') as stage: stage.run([sys.executable,'-c',{child!r}])
 RECIPES['dummy']=Recipe('dummy','dummy',lambda p,a,b: ({{}},'dummy'),run)
-cli._server_running=lambda: False
+cli._server_health=lambda: None
 sys.exit(cli._run('dummy','{{}}'))
 '''
     parent = subprocess.Popen([sys.executable, "-c", script],

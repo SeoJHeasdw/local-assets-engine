@@ -6,8 +6,10 @@ handles comfortably, and where memory or time runs out.
 
 from __future__ import annotations
 
+import hashlib
 import statistics
 import json
+import re
 from typing import Any
 
 from .jobs import JobStore
@@ -76,6 +78,54 @@ def execution_conditions(job: dict[str, Any], stage: dict[str, Any]) -> str:
     return json.dumps([job.get("recipe"), values], sort_keys=True, ensure_ascii=False)
 
 
+_MISSING = object()
+_HEX = re.compile(r"[0-9a-f]{12,}")
+# 같은 라벨의 줄마다 보여 줄 차이의 개수
+DIFFERENCES_SHOWN = 3
+
+
+def _differing(values: list[Any], path: tuple[str, ...] = ()) -> list[tuple[str, ...]]:
+    """Paths where these condition values disagree, as deep as all of them are objects."""
+    if all(isinstance(value, dict) for value in values):
+        keys = sorted(set().union(*values))
+        return [found for key in keys for found in _differing([value.get(key, _MISSING) for value in values],
+                                                             (*path, key))]
+    return [] if all(value == values[0] for value in values[1:]) else [path]
+
+
+def _short(value: Any) -> str:
+    if value is None or value is _MISSING:
+        return "없음"
+    if isinstance(value, bool):
+        return "켬" if value else "끔"
+    if isinstance(value, str):
+        return value[:8] if _HEX.fullmatch(value) else (value if len(value) <= 24 else value[:23] + "…")
+    if isinstance(value, (int, float)):
+        return f"{value:g}"
+    digest = hashlib.sha1(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:4]
+    return f"{len(value)}개 #{digest}" if isinstance(value, list) else f"#{digest}"
+
+
+def _at(value: Any, path: tuple[str, ...]) -> Any:
+    for key in path:
+        value = value.get(key, _MISSING) if isinstance(value, dict) else _MISSING
+    return value
+
+
+def differences(conditions: list[str]) -> list[str]:
+    """For rows that share a stage and label, what sets each one apart (recipe, model snapshot, ...)."""
+    values = [{"recipe": recipe, **(params or {})} for recipe, params in map(json.loads, conditions)]
+    paths = sorted(_differing(values), key=lambda path: path != ("recipe",))
+    notes = []
+    for value, condition in zip(values, conditions):
+        parts = [_short(_at(value, path)) if path == ("recipe",) else f"{'.'.join(path)} {_short(_at(value, path))}"
+                 for path in paths[:DIFFERENCES_SHOWN]]
+        if len(paths) > DIFFERENCES_SHOWN:
+            parts.append(f"외 {len(paths) - DIFFERENCES_SHOWN}")
+        notes.append(" · ".join(parts) or f"조건 #{hashlib.sha1(condition.encode()).hexdigest()[:4]}")
+    return notes
+
+
 def bench_rows(store: JobStore, limit: int = 10_000) -> list[dict[str, Any]]:
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for job in store.list(limit=limit):
@@ -85,17 +135,31 @@ def bench_rows(store: JobStore, limit: int = 10_000) -> list[dict[str, Any]]:
         for stage in job["stages"]:
             if stage.get("state") == "done" and stage.get("seconds"):
                 groups.setdefault((stage["name"], variant(job, stage), execution_conditions(job, stage)), []).append(stage)
+    # 같은 단계·라벨이 실행 조건으로 갈린 줄에는 무엇이 다른지 붙인다.
+    shared: dict[tuple[str, str], list[str]] = {}
+    for name, label, conditions in sorted(groups):
+        shared.setdefault((name, label), []).append(conditions)
+    notes = {(name, label, condition): note for (name, label), conditions in shared.items() if len(conditions) > 1
+             for condition, note in zip(conditions, differences(conditions))}
     rows = []
-    for (name, label, _conditions), stages in sorted(groups.items()):
+    for (name, label, conditions), stages in sorted(groups.items()):
         seconds = [stage["seconds"] for stage in stages]
         peaks = [stage["peakMemoryBytes"] for stage in stages if stage.get("peakMemoryBytes")]
+        # 기기 전체 메모리(단계 footprint와 겹치는 값). 36GB 안에서 버텼는지는 이것으로 본다.
+        systems = [stage["system"] for stage in stages if isinstance(stage.get("system"), dict)]
+        swaps = [system["peakSwapBytes"] for system in systems if system.get("peakSwapBytes") is not None]
+        free = [system["minFreePercent"] for system in systems if system.get("minFreePercent") is not None]
         rows.append({
             "stage": name,
             "label": stages[-1].get("label", name),
             "variant": label,
+            "differs": notes.get((name, label, conditions)),
             "runs": len(stages),
             "medianSeconds": round(statistics.median(seconds), 1),
             "maxSeconds": round(max(seconds), 1),
             "maxPeakMemoryBytes": max(peaks) if peaks else None,
+            "maxPeakSwapBytes": max(swaps) if swaps else None,
+            "minFreePercent": min(free) if free else None,
+            "systemRuns": len(systems),
         })
     return rows

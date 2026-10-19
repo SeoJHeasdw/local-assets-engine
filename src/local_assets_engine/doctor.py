@@ -8,6 +8,7 @@ import os
 import platform
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,9 @@ DINOV3_REPO = "facebook/dinov3-vitl16-pretrain-lvd1689m"
 TRELLIS_METAL_MODULES = ("mtldiffrast", "mtlbvh", "cumesh", "flex_gemm", "o_voxel")
 QUALITY_MODULES = ("point_cloud_utils", "skimage", "xatlas", "scipy", "trimesh")
 VIDEO_MODULES = ("torch", "diffusers", "transformers", "accelerate", "ftfy", "imageio_ffmpeg")
+# 받는 중인 HTTP 내려받기는 blobs/*.incomplete를 계속 고쳐 쓴다. 이보다 오래 멈춘 조각은 끊긴 흔적이다.
+DOWNLOAD_ACTIVE_S = 10 * 60
+DOWNLOADING = "받는 중(.incomplete)"
 
 
 def hub_cache() -> Path:
@@ -34,13 +38,39 @@ def hub_cache() -> Path:
     return Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")) / "hub"
 
 
+def repo_folder(repo: str) -> Path:
+    return hub_cache() / f"models--{repo.replace('/', '--')}"
+
+
+def downloading(repo: str) -> bool:
+    """A partial blob of this repo was written to within the last minutes.
+
+    Only a label for a snapshot that is not complete yet: a pinned file is linked into the
+    snapshot after its blob finishes, so an old ``.incomplete`` from another revision or an
+    abandoned download says nothing about the pinned files.
+    """
+    now = time.time()
+    for path in (repo_folder(repo) / "blobs").glob("*.incomplete"):
+        try:
+            if now - path.stat().st_mtime < DOWNLOAD_ACTIVE_S:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def cached_weights(repo: str, revision: str | None = None) -> tuple[bool, str]:
+    """(usable, detail) for a doctor check of one repo's weights."""
+    if is_cached(repo, revision):
+        return True, ""
+    return False, DOWNLOADING if downloading(repo) else ""
+
+
 def is_cached(repo: str, revision: str | None = None) -> bool:
-    folder = hub_cache() / f"models--{repo.replace('/', '--')}"
+    """The pinned (or refs/main) snapshot's own files exist and are complete."""
+    folder = repo_folder(repo)
     snapshots = folder / "snapshots"
     if not snapshots.is_dir() or not any(snapshots.iterdir()):
-        return False
-    # 내려받는 중이면 blobs에 .incomplete 파일이 남는다.
-    if any((folder / "blobs").glob("*.incomplete")):
         return False
     if revision is None and (folder / "refs/main").is_file():
         revision = (folder / "refs/main").read_text().strip()
@@ -91,12 +121,10 @@ def snapshot_entrypoint_complete(repo: str, snapshot: Path) -> bool:
 
 
 def snapshot_missing(repo: str, revision: str) -> list[str]:
-    """Files the pinned snapshot still lacks. Works for partial downloads that left
-    no ``.incomplete`` file behind (xet transfers)."""
-    folder = hub_cache() / f"models--{repo.replace('/', '--')}"
-    if any((folder / "blobs").glob("*.incomplete")):
-        return ["받는 중인 파일(.incomplete)"]
-    return missing_weight_files(folder / "snapshots" / revision)
+    """Files the pinned snapshot still lacks, judged by the files themselves. Works for partial
+    downloads that left no ``.incomplete`` file behind (xet transfers)."""
+    missing = missing_weight_files(repo_folder(repo) / "snapshots" / revision)
+    return [DOWNLOADING, *missing] if missing and downloading(repo) else missing
 
 
 def _hf_logged_in() -> bool:
@@ -156,27 +184,32 @@ def build_report(*, deep: bool = True) -> dict[str, Any]:
         detail=platform.machine())
     add("imageCli", f"{image_model['label']} 실행기 (mflux)", engine_bin(image_model["command"]).exists(),
         hint="uv sync")
-    add("imageWeights", f"{image_model['label']} 가중치", is_cached(image_model["repo"]), required=False,
+    ok, detail = cached_weights(image_model["repo"])
+    add("imageWeights", f"{image_model['label']} 가중치", ok, detail=detail, required=False,
         hint="첫 2D 생성 때 자동으로 내려받습니다.")
     for model in image_models(presets)[1:]:
         add(f"imageCli:{model['id']}", f"{model['label']} 실행기 (선택)", engine_bin(model["command"]).exists(),
             required=False, hint="uv sync")
-        add(f"imageWeights:{model['id']}", f"{model['label']} 가중치 (선택)", is_cached(model["repo"]),
+        ok, detail = cached_weights(model["repo"])
+        add(f"imageWeights:{model['id']}", f"{model['label']} 가중치 (선택)", ok, detail=detail,
             required=False, hint=f"선택하면 첫 생성 때 내려받습니다: {model['repo']}")
-    add("backgroundWeights", "BiRefNet 배경 제거 가중치", is_cached(background["repo"], background["revision"]), required=False,
+    ok, detail = cached_weights(background["repo"], background["revision"])
+    add("backgroundWeights", "BiRefNet 배경 제거 가중치", ok, detail=detail, required=False,
         hint="첫 배경 제거 때 자동으로 내려받습니다.")
     add("bpy", "Blender 파이썬 모듈 (bpy)", importlib.util.find_spec("bpy") is not None, hint="uv sync")
     add("gltfpack", "gltfpack 게임용 최적화", find_tool("gltfpack") is not None, required=False,
         hint="npm i -g gltfpack")
     add("trellisEngine", "TRELLIS.2 Mac 엔진", trellis_python().exists() and trellis_generate_script().exists(),
         hint="scripts/setup_trellis.sh")
-    add("trellisWeights", "TRELLIS.2 가중치", is_cached(mesh["repo"], mesh["revision"]), required=False,
+    ok, detail = cached_weights(mesh["repo"], mesh["revision"])
+    add("trellisWeights", "TRELLIS.2 가중치", ok, detail=detail, required=False,
         hint=f"hf download {mesh['repo']}")
     add("hfLogin", "Hugging Face 로그인", _hf_logged_in(), hint="hf auth login (docs/SETUP.md 1단계)")
-    add("dinov3", "DINOv3 가중치 (승인 필요)", is_cached(DINOV3_REPO, mesh["dependencies"][DINOV3_REPO]), required=False,
+    ok, detail = cached_weights(DINOV3_REPO, mesh["dependencies"][DINOV3_REPO])
+    add("dinov3", "DINOv3 가중치 (승인 필요)", ok, detail=detail, required=False,
         hint="접근 승인 뒤 첫 3D 생성 때 내려받습니다 (docs/SETUP.md 1단계).")
-    add("trellisDecoder", "TRELLIS sparse decoder 고정 가중치",
-        is_cached("microsoft/TRELLIS-image-large", mesh["dependencies"]["microsoft/TRELLIS-image-large"]),
+    ok, detail = cached_weights("microsoft/TRELLIS-image-large", mesh["dependencies"]["microsoft/TRELLIS-image-large"])
+    add("trellisDecoder", "TRELLIS sparse decoder 고정 가중치", ok, detail=detail,
         hint="docs/SETUP.md의 고정 커밋 가중치 준비")
     add("metalCompiler", "Xcode Metal 컴파일러", _metal_compiler(), required=False,
         hint="docs/SETUP.md 2단계")

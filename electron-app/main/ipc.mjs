@@ -157,6 +157,7 @@ export function createIpcService({ ipcMain, dialog, shell, state, reconnect, app
   function registerIpc() {
     handle("assets:engine-info", () => ({
       url: state.engineUrl, owned: state.engineOwned, outputDir: state.outputDir,
+      stale: state.engineStale ? { running: state.engineStale.running, expected: state.engineStale.expected } : null,
     }), true);
     handle("assets:retry-engine", async () => {
       const result = await reconnect();

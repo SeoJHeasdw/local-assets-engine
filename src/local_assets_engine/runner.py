@@ -356,6 +356,27 @@ class Runner:
         while self.current_job_id and time.monotonic() < deadline:
             time.sleep(0.1)
 
+    def busy_with(self) -> tuple[str | None, str | None]:
+        """(job, lane holder): the job a live process runs in this store (a CLI run included), or else
+        whoever holds the machine's lane without a record here."""
+        current = self.current_job_id or self.store.running_job_id()
+        return current, None if current else self.lane_holder()
+
+    def close_if_idle(self) -> str | None:
+        """Stop taking jobs when nothing is queued or running anywhere on this lane.
+
+        Returns what keeps it busy instead. Submissions check the same lock, so a job cannot
+        slip in between this check and the engine exiting.
+        """
+        with self._lock:
+            if self._pending:
+                return sorted(self._pending)[0]
+            current, holder = self.busy_with()
+            if current or holder:
+                return current or holder
+            self._stopping.set()
+        return None
+
     def create(self, recipe_id: str, params: dict[str, Any] | None) -> dict[str, Any]:
         recipe = self.recipes.get(recipe_id)
         if recipe is None:

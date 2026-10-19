@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 
-import { createEngineService, shouldStopEngine } from "../../electron-app/main/engine.mjs";
+import {
+  createEngineService, engineStaleness, restartRefusal, shouldStopEngine, staleQuestion,
+} from "../../electron-app/main/engine.mjs";
 import { pickIntermediate, resolveBlendFile, resolveJobDir, resolveJobFile } from "../../electron-app/main/ipc.mjs";
 
 // pid_max보다 큰 값이라 실제 프로세스 그룹에 신호가 가지 않는다.
@@ -112,4 +114,79 @@ test("the engine stays up while a job is still generating", () => {
   assert.equal(shouldStopEngine({ owned: true, busyJob: null }), true);
   assert.equal(shouldStopEngine({ owned: true, busyJob: "20260916-143609-c4f7" }), false);
   assert.equal(shouldStopEngine({ owned: false, busyJob: null }), false);
+});
+
+function fakeEngine({ health = [], shutdown = { status: 200, body: { ok: true } } } = {}) {
+  const calls = [];
+  let healthCalls = 0;
+  const fetchImpl = async (url, options = {}) => {
+    calls.push(`${options.method || "GET"} ${new URL(url).pathname}`);
+    if (url.endsWith("/api/shutdown")) {
+      return { ok: shutdown.status < 400, status: shutdown.status, json: async () => shutdown.body };
+    }
+    const next = health[Math.min(healthCalls++, health.length - 1)];
+    if (next instanceof Error) throw next;
+    return { ok: true, status: 200, json: async () => next };
+  };
+  return { calls, fetchImpl };
+}
+
+const CURRENT = { fingerprint: "a".repeat(16), root: "/repo" };
+
+test("an engine that started from the checkout's current code is not stale", async () => {
+  const { fetchImpl } = fakeEngine({ health: [{ ok: true, busy: false, build: CURRENT }] });
+  const engine = createEngineService({ python: "py", root: "/repo", fetchImpl, fingerprint: () => CURRENT.fingerprint });
+  const result = await engine.start();
+  assert.equal(result.owned, false);
+  assert.equal(result.stale, null);
+});
+
+test("an older engine on the port is reported with both fingerprints", async () => {
+  for (const build of [{ fingerprint: "b".repeat(16), root: "/other" }, undefined]) {
+    const { fetchImpl } = fakeEngine({ health: [{ ok: true, busy: false, version: "0.1.0", build }] });
+    const engine = createEngineService({ python: "py", root: "/repo", fetchImpl, fingerprint: () => CURRENT.fingerprint });
+    const { stale } = await engine.start();
+    assert.equal(stale.expected, CURRENT.fingerprint);
+    assert.equal(stale.running, build?.fingerprint ?? null);
+    assert.equal(stale.otherCheckout, Boolean(build));
+    assert.match(staleQuestion(stale).detail, build ? /엔진 위치 \/other/ : /지문 없음/);
+  }
+  assert.equal(engineStaleness({ build: { fingerprint: "x", root: "/repo" } }, "y", "/repo").otherCheckout, false);
+});
+
+test("restart asks the engine to stop and spawns the current code once it is gone", async () => {
+  const old = { ok: true, busy: false, build: { fingerprint: "b".repeat(16) } };
+  const fresh = { ok: true, busy: false, build: CURRENT, outputDir: "/out" };
+  const { calls, fetchImpl } = fakeEngine({ health: [old, new Error("down"), new Error("down"), fresh] });
+  let spawned = 0;
+  const engine = createEngineService({
+    python: "py", root: "/repo", pollMs: 1, fetchImpl, fingerprint: () => CURRENT.fingerprint,
+    spawn: () => { spawned += 1; return fakeChild(); },
+  });
+  const result = await engine.restart();
+  assert.equal(result.restarted, true);
+  assert.equal(result.owned, true);
+  assert.equal(spawned, 1);
+  assert.equal(calls[0], "POST /api/shutdown");
+});
+
+test("restart leaves an engine that refuses because work arrived, or cannot stop", async () => {
+  for (const [status, reason] of [[409, "busy"], [405, "unsupported"], [503, "refused"]]) {
+    const { calls, fetchImpl } = fakeEngine({
+      health: [{ ok: true }], shutdown: { status, body: { detail: "진행 중인 작업이 있어 끄지 않습니다: 20261017-000000-abcd" } },
+    });
+    let spawned = 0;
+    const engine = createEngineService({ python: "py", root: "/repo", fetchImpl, spawn: () => { spawned += 1; } });
+    const result = await engine.restart();
+    assert.deepEqual([result.restarted, result.reason, spawned], [false, reason, 0]);
+    assert.deepEqual(calls, ["POST /api/shutdown"]);
+    assert.ok(restartRefusal(result).message);
+  }
+});
+
+test("restart gives up when the old engine does not go away", async () => {
+  const { fetchImpl } = fakeEngine({ health: [{ ok: true }] });
+  const engine = createEngineService({ python: "py", root: "/repo", fetchImpl, pollMs: 1, stopTimeoutMs: 20,
+    spawn: () => assert.fail("must not spawn over a running engine") });
+  await assert.rejects(engine.restart(), /멈추지 않았습니다/);
 });

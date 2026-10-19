@@ -12,7 +12,7 @@ javis의 생산물 모듈이다. Apple Silicon Mac에서 유료 API나 구독 �
 ./app.sh          # 앱을 열고 엔진을 함께 띄운다
 npm run doctor    # 지금 만들 수 있는 것과 빠진 준비물
 npm run check     # 앱 구조 검사 + 앱·Python 테스트
-npm run bench     # 단계별 소요 시간과 최대 메모리 요약
+npm run bench     # 단계별 소요 시간, 최대 메모리, 기기 스왑 최대·여유 최저 요약
 ```
 
 ## 만드는 것
@@ -93,7 +93,9 @@ npm run bench     # 단계별 소요 시간과 최대 메모리 요약
 ## javis와 스크립트에서 쓰기
 
 엔진은 `127.0.0.1:47831`에서만 요청을 받는다. 앱 없이 `npm run engine`으로 띄울 수 있고,
-앱은 이미 떠 있는 엔진을 그대로 쓴다. 작업은 앱·CLI·javis 요청을 가리지 않고 한 줄로 실행한다.
+앱은 이미 떠 있는 엔진을 그대로 쓴다. 그 엔진이 저장소의 지금 코드와 다르면 앱은 진행·대기 작업이 없을 때 다시
+시작할지 묻고, CLI는 경고한다. 한가한 엔진은 `.venv/bin/python -m local_assets_engine stop-engine`으로 끌 수 있다
+(작업이 있으면 끄지 않는다). 작업은 앱·CLI·javis 요청을 가리지 않고 한 줄로 실행한다.
 
 ```bash
 curl -s localhost:47831/api/jobs -H 'Content-Type: application/json' \
@@ -180,8 +182,8 @@ curl -s localhost:47831/api/jobs/<작업 ID>
 예전 에셋 중 원본 NPZ가 없는 것은 입력 이미지로 새로 생성해야 전체 개선이 적용된다.
 아래 `repair-mesh`는 예전 표시·UV 오류만 복구하며 손실된 형태를 복원하지 못한다.
 원본과 즐겨찾기 등 정리 상태는 보존하고, 보관함에 새 에셋을 만든다. 이미 보정된 결과나
-Metal 경로의 결과에는 적용하지 않는다. 서버가 이전 코드를 쓰고 있다면 진행 작업을 마친 뒤
-앱과 엔진을 다시 열어 새 레시피를 불러온다.
+Metal 경로의 결과에는 적용하지 않는다. 떠 있는 엔진이 이전 코드라면 진행 작업이 끝난 뒤 앱이 묻는 다시 시작을
+고르거나 `stop-engine`으로 끄고 다시 띄워 새 레시피를 불러온다.
 
 ```bash
 .venv/bin/python -m local_assets_engine run repair-mesh \

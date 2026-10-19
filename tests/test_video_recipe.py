@@ -1,5 +1,7 @@
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -230,6 +232,12 @@ def test_doctor_counts_only_complete_pinned_snapshots(tmp_path, monkeypatch):
     shutil.copyfile(folder / "snapshots" / revision / "text_encoder/model-00001-of-00002.safetensors",
                     folder / "snapshots" / revision / "vae/diffusion_pytorch_model.safetensors")
     assert doctor.snapshot_missing(repo, revision) == []
+    # 고정 스냅샷의 파일이 다 있으면, 다른 리비전이나 끊긴 내려받기의 조각은 판정을 바꾸지 않는다.
     (folder / "blobs").mkdir()
     (folder / "blobs/abc.incomplete").write_text("")
-    assert doctor.snapshot_missing(repo, revision) != []
+    assert doctor.snapshot_missing(repo, revision) == []
+    (folder / "snapshots" / revision / "vae/diffusion_pytorch_model.safetensors").unlink()
+    assert doctor.snapshot_missing(repo, revision) == [doctor.DOWNLOADING, "vae/*.safetensors"]
+    old = time.time() - doctor.DOWNLOAD_ACTIVE_S - 60
+    os.utime(folder / "blobs/abc.incomplete", (old, old))
+    assert doctor.snapshot_missing(repo, revision) == ["vae/*.safetensors"]

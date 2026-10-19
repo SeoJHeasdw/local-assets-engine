@@ -7,7 +7,7 @@ same API. One runner lane serves every client.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 import secrets
 import re
@@ -15,10 +15,12 @@ import re
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 from . import __version__, doctor
 from .bench import bench_rows
 from .estimates import estimate_jobs
+from .fingerprint import build_info
 from .jobs import ACTIVE_STATES, FINDING_REVIEW_STATES, REVIEW_STATES, JobBusy, JobNotFound, JobStore, now_iso
 from .library import job_dependents, job_storage, lineage, storage_report, update_library
 from .paths import MODEL_VIEWER_JS, RENDERER_DIR, SHARED_DIR, jobs_dir
@@ -59,9 +61,13 @@ def same_origin(origin: str, url: str) -> bool:
         return False
 
 
-def create_app(*, store: JobStore | None = None, runner: Runner | None = None, start_runner: bool = True) -> FastAPI:
+def create_app(*, store: JobStore | None = None, runner: Runner | None = None, start_runner: bool = True,
+               request_stop: Callable[[], None] | None = None) -> FastAPI:
+    """``request_stop`` ends the server process; without it ``/api/shutdown`` answers 503."""
     store = store or JobStore(jobs_dir())
     runner = runner or Runner(store)
+    # 시작할 때 불러온 코드의 지문. 앱·CLI가 저장소의 지금 파일과 비교해 낡은 엔진을 가려낸다.
+    build = build_info()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -100,13 +106,22 @@ def create_app(*, store: JobStore | None = None, runner: Runner | None = None, s
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         # CLI가 돌리는 작업도 화면에 보여야 한다. 이 엔진이 시작하지 않은 작업이라도
-        # 프로세스가 살아 있으면 진행 중으로 읽는다.
-        current = runner.current_job_id or store.running_job_id()
-        # 기록에 없는 점유(다른 체크아웃의 엔진, 제어 프로세스를 잃은 단계)는 생성 차선 잠금으로 안다.
-        holder = None if current else runner.lane_holder()
+        # 프로세스가 살아 있으면 진행 중으로 읽는다. 기록에 없는 점유는 생성 차선 잠금으로 안다.
+        current, holder = runner.busy_with()
         return {"ok": True, "engine": ENGINE_NAME, "version": __version__, "contract": CONTRACT_VERSION,
                 "busy": bool(current or holder), **({"busyBy": holder} if holder else {}),
-                "currentJob": current, "outputDir": str(store.root.parent)}
+                "currentJob": current, "outputDir": str(store.root.parent), "build": build}
+
+    @app.post("/api/shutdown")
+    def shutdown() -> JSONResponse:
+        """한가할 때만 엔진을 끈다. 앱·CLI가 낡은 엔진을 새 코드로 바꿀 때 쓴다. 작업은 끊지 않는다."""
+        if request_stop is None:
+            raise HTTPException(status_code=503, detail="이 실행 방식에서는 엔진을 끌 수 없습니다.")
+        busy = runner.close_if_idle()
+        if busy:
+            raise HTTPException(status_code=409, detail=f"진행 중인 작업이 있어 끄지 않습니다: {busy}")
+        # 응답을 보낸 뒤에 서버를 멈춘다.
+        return JSONResponse({"ok": True}, background=BackgroundTask(request_stop))
 
     @app.get("/api/recipes")
     def get_recipes() -> dict[str, Any]:
@@ -348,4 +363,12 @@ def create_app(*, store: JobStore | None = None, runner: Runner | None = None, s
 def serve(port: int) -> None:
     import uvicorn
 
-    uvicorn.run(create_app(), host="127.0.0.1", port=port, log_level="warning")
+    server: uvicorn.Server | None = None
+
+    def request_stop() -> None:
+        if server is not None:
+            server.should_exit = True  # SIGTERM과 같은 정상 종료 경로(lifespan → runner.shutdown)
+
+    server = uvicorn.Server(uvicorn.Config(create_app(request_stop=request_stop), host="127.0.0.1", port=port,
+                                           log_level="warning"))
+    server.run()

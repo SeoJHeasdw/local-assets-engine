@@ -64,6 +64,34 @@ def test_doctor_requires_the_pinned_pipeline_and_declared_checkpoints(tmp_path, 
     assert is_cached(repo, revision)
 
 
+def test_doctor_judges_the_pinned_snapshot_not_leftover_partial_blobs(tmp_path, monkeypatch):
+    import os
+    import time
+    from local_assets_engine import doctor
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    repo, revision = "microsoft/TRELLIS-image-large", "c" * 40
+    folder = tmp_path / "models--microsoft--TRELLIS-image-large"
+    stem = folder / "snapshots" / revision / "ckpts/ss_dec_conv3d_16l8_fp16"
+    stem.parent.mkdir(parents=True)
+    (folder / "blobs").mkdir()
+    partial = folder / "blobs/0123.incomplete"
+    partial.write_bytes(b"\0" * 16)
+    # 스냅샷이 아직 없으면 미완료이고, 조각이 최근에 바뀌었으면 받는 중이라고 알린다.
+    stem.with_suffix(".json").write_text("{}")
+    assert doctor.cached_weights(repo, revision) == (False, doctor.DOWNLOADING)
+    old = time.time() - doctor.DOWNLOAD_ACTIVE_S - 60
+    os.utime(partial, (old, old))
+    assert doctor.cached_weights(repo, revision) == (False, "")
+    # 고정 스냅샷의 파일이 완전하면 오래된 조각이 남아 있어도 준비됨이다(같은 캐시의 끊긴 다른 내려받기).
+    tiny_weights(stem.with_suffix(".safetensors"))
+    assert doctor.cached_weights(repo, revision) == (True, "")
+    os.utime(partial)
+    assert doctor.cached_weights(repo, revision) == (True, "")
+    # 크기가 헤더와 맞지 않는 파일은 받다 만 것으로 본다.
+    stem.with_suffix(".safetensors").write_bytes(stem.with_suffix(".safetensors").read_bytes()[:-1])
+    assert doctor.cached_weights(repo, revision) == (False, doctor.DOWNLOADING)
+
+
 def test_upstream_download_and_snapshot_entrypoints_are_pinned_and_offline(tmp_path, monkeypatch):
     import huggingface_hub as hub
     from huggingface_hub import file_download

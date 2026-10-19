@@ -40,8 +40,10 @@ for i in $(seq 1 40); do HF_HUB_DISABLE_XET=1 hf download microsoft/TRELLIS.2-4B
 hf download Tongyi-MAI/Z-Image-Turbo transformer/diffusion_pytorch_model-00001-of-00003.safetensors
 ```
 
-`npm run doctor`의 가중치 항목은 `blobs/*.incomplete`가 남아 있으면 미완료로 본다. 영상 모델은 여기에 더해
-고정한 커밋의 스냅샷에 모든 샤드가 있는지 본다. 작은 설정 파일만 받아진 상태를 완료로 착각하지 않기 위해서다.
+`npm run doctor`의 가중치 항목은 고정한 커밋(이미지 모델은 `refs/main`)의 스냅샷이 가리키는 파일이 모두 있고
+헤더와 크기가 맞는지로 판단한다. 영상 모델은 모든 샤드까지 본다. 작은 설정 파일만 받아진 상태를 완료로 착각하지 않기
+위해서다. 끊긴 내려받기의 `blobs/*.incomplete`가 남아 있어도 판정을 바꾸지 않고, 스냅샷이 덜 찼을 때 10분 안에 고쳐 쓴
+`.incomplete`가 있으면 "받는 중"으로 표시한다.
 
 ## 1. Hugging Face 로그인과 DINOv3 승인 — 완료 (2026-09-16)
 
