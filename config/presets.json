@@ -1124,25 +1124,39 @@
     ]
   },
   "videoModel": {
-    "id": "wan2.2-ti2v-5b",
-    "label": "Wan2.2 TI2V 5B",
-    "hint": "첫 프레임 이미지와 설명으로 5초 720p 영상",
+    "id": "fastwan2.2-ti2v-5b",
+    "label": "FastWan2.2 TI2V 5B (3스텝)",
+    "hint": "Wan2.2 TI2V 5B를 3스텝으로 증류한 판. 5초 720p를 약 13~14분에, 복원은 512px 타일",
     "repo": "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
     "revision": "b8fff7315c768468a5333511427288870b2e9635",
+    "transformer": {
+      "repo": "FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers",
+      "revision": "3e187042a324f6f5fb68fd22110a78725253de8f"
+    },
     "license": "Apache-2.0",
     "runtime": "diffusers",
     "dtype": "bfloat16",
     "vaeDtype": "float32",
+    "sampler": {
+      "kind": "dmd",
+      "denoisingSteps": [1000, 757, 522],
+      "shift": 5.0
+    },
+    "vaeTiling": {
+      "tile": 512,
+      "overlap": 128
+    },
+    "mpsHighWatermarkRatio": 1.0,
     "width": 1280,
     "height": 704,
     "maxPixels": 901120,
     "frames": 121,
     "maxFrames": 121,
     "fps": 24,
-    "steps": 50,
-    "guidance": 5.0,
+    "steps": 3,
+    "guidance": 1.0,
     "maxSequenceLength": 512,
-    "negativePrompt": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走",
+    "negativePrompt": "",
     "encode": {
       "codec": "libx264",
       "crf": 16,
@@ -1150,7 +1164,67 @@
       "pixelFormat": "yuv420p"
     }
   },
-  "videoModels": [],
+  "videoModels": [
+    {
+      "id": "wan2.2-ti2v-5b",
+      "label": "Wan2.2 TI2V 5B",
+      "hint": "원본 50스텝·CFG 5. 통째 복원이라 36GB에서는 스왑을 타며 5초에 2시간 넘게",
+      "repo": "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+      "revision": "b8fff7315c768468a5333511427288870b2e9635",
+      "license": "Apache-2.0",
+      "runtime": "diffusers",
+      "dtype": "bfloat16",
+      "vaeDtype": "float32",
+      "width": 1280,
+      "height": 704,
+      "maxPixels": 901120,
+      "frames": 121,
+      "maxFrames": 121,
+      "fps": 24,
+      "steps": 50,
+      "guidance": 5.0,
+      "maxSequenceLength": 512,
+      "negativePrompt": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走",
+      "encode": {
+        "codec": "libx264",
+        "crf": 16,
+        "preset": "slow",
+        "pixelFormat": "yuv420p"
+      }
+    },
+    {
+      "id": "wan2.2-ti2v-5b-tiled",
+      "label": "Wan2.2 TI2V 5B (타일 복원)",
+      "hint": "원본과 같은 50스텝·CFG 5. 복원만 512px 타일로 나눠 36GB 안에서",
+      "repo": "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+      "revision": "b8fff7315c768468a5333511427288870b2e9635",
+      "license": "Apache-2.0",
+      "runtime": "diffusers",
+      "dtype": "bfloat16",
+      "vaeDtype": "float32",
+      "vaeTiling": {
+        "tile": 512,
+        "overlap": 128
+      },
+      "mpsHighWatermarkRatio": 1.0,
+      "width": 1280,
+      "height": 704,
+      "maxPixels": 901120,
+      "frames": 121,
+      "maxFrames": 121,
+      "fps": 24,
+      "steps": 50,
+      "guidance": 5.0,
+      "maxSequenceLength": 512,
+      "negativePrompt": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走",
+      "encode": {
+        "codec": "libx264",
+        "crf": 16,
+        "preset": "slow",
+        "pixelFormat": "yuv420p"
+      }
+    }
+  ],
   "video": {
     "defaultPreset": "video-cinematic",
     "camera": {

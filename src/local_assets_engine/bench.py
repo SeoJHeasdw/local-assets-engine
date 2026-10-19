@@ -26,9 +26,11 @@ def variant(job: dict[str, Any], stage: dict[str, Any]) -> str:
         return f"faces {params.get('targetFaces')}"
     if stage["name"] == "cutout" and (background := params.get("backgroundRemovalConfig")):
         return f"{background.get('repo')} @{str(background.get('revision') or '?')[:8]}"
-    if stage["name"] == "video":
+    if stage["name"] in ("video", "video-decode"):
         model = params.get("videoModelConfig") or {}
-        return (f"{params.get('videoModel', '?')} @{str(model.get('revision') or '?')[:8]} · "
+        # 증류판은 원본 스냅샷에 DiT만 바꿔 끼우므로 DiT 커밋이 실행 조건을 가른다.
+        revision = (model.get("transformer") or model).get("revision")
+        return (f"{params.get('videoModel', '?')} @{str(revision or '?')[:8]} · "
                 f"{params.get('width')}x{params.get('height')} · {params.get('frames')}f · "
                 f"{params.get('steps')} steps · CFG {params.get('guidance')} · "
                 f"{'t2v' if params.get('concept') is False else 'i2v'}")
@@ -58,7 +60,7 @@ def execution_conditions(job: dict[str, Any], stage: dict[str, Any]) -> str:
               "gameTextureSize", "sizeMeters", "processingVersion")
     if name == "generate":
         keys = ("imageModel", "imageModelConfig", "width", "height", "count")
-    elif name == "video":
+    elif name in ("video", "video-decode"):
         keys = ("videoModel", "videoModelConfig", "width", "height", "frames", "fps", "steps", "guidance", "concept")
     elif name == "previz":
         keys = ("renderer", "width", "height", "fps", "samples", "shots", "assets", "clay", "aux", "animatic")
