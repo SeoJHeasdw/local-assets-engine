@@ -56,6 +56,21 @@ def _check_video(data: dict[str, Any]) -> None:
             raise PresetError(f"{model['id']}: 기본 크기는 32의 배수이고 maxPixels 이하여야 합니다.")
         if (frames - 1) % 4 or frames > int(model["maxFrames"]):
             raise PresetError(f"{model['id']}: 프레임 수는 4의 배수 + 1이고 maxFrames 이하여야 합니다.")
+        if "transformer" in model and not COMMIT.match(str((model["transformer"] or {}).get("revision") or "")):
+            raise PresetError(f"{model['id']}: transformer.revision은 40자리 커밋 해시여야 합니다.")
+        if sampler := model.get("sampler"):
+            steps = sampler.get("denoisingSteps") or []
+            if sampler.get("kind") != "dmd" or not steps or "shift" not in sampler:
+                raise PresetError(f"{model['id']}: sampler는 denoisingSteps·shift가 있는 dmd만 지원합니다.")
+            if int(model["steps"]) != len(steps) or float(model["guidance"]) != 1.0 or model.get("negativePrompt"):
+                raise PresetError(f"{model['id']}: DMD 모델은 steps가 denoisingSteps 수, guidance 1.0, "
+                                  "부정 프롬프트 없음이어야 합니다.")
+        if tiling := model.get("vaeTiling"):
+            tile, overlap = int(tiling.get("tile") or 0), int(tiling.get("overlap") or 0)
+            if tile % 32 or overlap % 32 or not 0 < overlap < tile:
+                raise PresetError(f"{model['id']}: vaeTiling의 tile·overlap은 32의 배수이고 0 < overlap < tile이어야 합니다.")
+        if "mpsHighWatermarkRatio" in model and not 0 < float(model["mpsHighWatermarkRatio"]) <= 2:
+            raise PresetError(f"{model['id']}: mpsHighWatermarkRatio는 0보다 크고 2 이하여야 합니다.")
     camera = data.get("video", {}).get("camera", {})
     for part in CAMERA_PARTS:
         options = camera.get(part, [])

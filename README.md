@@ -32,11 +32,11 @@ npm run bench     # 단계별 소요 시간, 최대 메모리, 기기 스왑 최
 | `import-image` | 로컬 이미지 가져오기 | 편집하거나 3D로 만들 이미지 |
 | `repair-mesh` | 이전 KDTree 원본의 UV·위쪽 축·양면 표시 보정 → Blender 정리 → gltfpack | 새 작업의 복구 GLB |
 | `previz` | 완성된 메시·회색 대역 배치 → 샷 프리셋을 카메라 값으로 풀기 → 스케치 렌더 | 샷별 애니매틱·깊이·윤곽과 샷 값 |
-| `text-to-video` | 설명 → 컨셉 이미지(첫 프레임) → Wan2.2 TI2V 5B | 5초 720p MP4, 첫·가운데·끝 프레임 |
-| `image-to-video` | 고른 이미지(첫 프레임) → Wan2.2 TI2V 5B | 5초 720p MP4, 첫·가운데·끝 프레임 |
+| `text-to-video` | 설명 → 컨셉 이미지(첫 프레임) → FastWan2.2 TI2V 5B(3스텝) | 5초 720p MP4, 첫·가운데·끝 프레임 |
+| `image-to-video` | 고른 이미지(첫 프레임) → FastWan2.2 TI2V 5B(3스텝) | 5초 720p MP4, 첫·가운데·끝 프레임 |
 
 이미지 기본 모델은 FLUX.2 klein 4B(선택: Z-Image Turbo), 배경 제거는 BiRefNet, 3D는 TRELLIS.2 Mac 포트, 프리비즈
-스케치는 Blender EEVEE, 영상은 Wan2.2 TI2V 5B(diffusers·MPS)다. 종류 프리셋(아이템 아이콘, 캐릭터 스프라이트, 픽셀 아트, UI 요소,
+스케치는 Blender EEVEE, 영상은 Wan2.2 TI2V 5B의 3스텝 증류판 FastWan(diffusers·MPS)이다. 종류 프리셋(아이템 아이콘, 캐릭터 스프라이트, 픽셀 아트, UI 요소,
 배경, 3D 소품)과 샷 프리셋(게임 트레일러), 프리비즈 대역(사람, 승용차, 벽, 건물), 모델·기본값은
 `config/presets.json`에서 고친다.
 자동 검사(물체 유무, 면적, 가장자리 닿음)는 참고 신호다. 고르는 것은 사람이 한다(후보 비교·즐겨찾기).
@@ -192,8 +192,10 @@ Metal 경로의 결과에는 적용하지 않는다. 떠 있는 엔진이 이전
 
 영상은 첫 프레임에서 시작한다. 구도(샷 크기·앵글)는 첫 프레임과 영상 설명에, 카메라 움직임은 영상 설명에만
 들어간다. 작업의 `params.videoPrompt`와 영상 에셋의 `meta.prompt`가 모델에 실제로 보낸 문장이다. 고쳐서 다시
-보낼 때는 `videoPrompt`에 넣으면 조립하지 않고 그대로 쓴다. 기본값(1280×704, 121프레임, 50스텝)은 모델 카드 값이며
-이 기기에서 측정한 뒤 정한다. 준비는 [SETUP](docs/SETUP.md)의 5단계다.
+보낼 때는 `videoPrompt`에 넣으면 조립하지 않고 그대로 쓴다. 기본 모델 `fastwan2.2-ti2v-5b`는 1280×704·121프레임(5초)을
+3스텝·CFG 없이 만들고 512px 이하의 같은 모양 타일로 복원한다. 이 기기에서 한 편에 13~14분, 최대 약 30GiB다. 그래서
+`steps`·`guidance`·`negativePrompt`를 받지 않는다. 원본 50스텝은 `"videoModel":"wan2.2-ti2v-5b"`(통째 복원, 36GB에서는 스왑)와
+`"wan2.2-ti2v-5b-tiled"`(복원만 타일)로 고를 수 있다. 준비는 [SETUP](docs/SETUP.md)의 5·6단계다.
 
 ```bash
 # 설명 → 컨셉 이미지 → 영상. 가까이·아래에서 올려다보며 다가가기
@@ -203,6 +205,11 @@ Metal 경로의 결과에는 적용하지 않는다. 떠 있는 엔진이 이전
 # 같은 시드로 컨셉 이미지 없이 텍스트 모드만 (비교용)
 .venv/bin/python -m local_assets_engine run text-to-video --params '{"subject":"a red fox in a snowy pine forest",
   "motion":"the fox trots toward the camera","camera":{"shot":"close-up","angle":"low","move":"dolly-in"},"seed":42,"concept":false}'
+
+# 같은 요청을 원본 50스텝으로 (복원만 타일, 5초 한 편에 약 2시간)
+.venv/bin/python -m local_assets_engine run text-to-video --params '{"subject":"a red fox in a snowy pine forest",
+  "motion":"the fox trots toward the camera","camera":{"shot":"close-up","angle":"low","move":"dolly-in"},"seed":42,
+  "videoModel":"wan2.2-ti2v-5b-tiled"}'
 
 # 보관함의 이미지 → 영상
 .venv/bin/python -m local_assets_engine run image-to-video \

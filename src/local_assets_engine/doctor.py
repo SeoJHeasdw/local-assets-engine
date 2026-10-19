@@ -18,7 +18,7 @@ from .paths import (
     xatlas_library,
 )
 from .materials import missing as missing_materials
-from .presets import image_models, load_presets
+from .presets import image_models, load_presets, video_models
 from .workers.video_runner import missing_weight_files
 from .workers.model_cache import json_file, valid_safetensors, weight_files_missing
 
@@ -120,10 +120,12 @@ def snapshot_entrypoint_complete(repo: str, snapshot: Path) -> bool:
     return True
 
 
-def snapshot_missing(repo: str, revision: str) -> list[str]:
+def snapshot_missing(repo: str, revision: str, components: tuple[str, ...] | None = None) -> list[str]:
     """Files the pinned snapshot still lacks, judged by the files themselves. Works for partial
-    downloads that left no ``.incomplete`` file behind (xet transfers)."""
-    missing = missing_weight_files(repo_folder(repo) / "snapshots" / revision)
+    downloads that left no ``.incomplete`` file behind (xet transfers). ``components`` checks only the
+    parts a snapshot lends to another pipeline (a distilled transformer)."""
+    snapshot = repo_folder(repo) / "snapshots" / revision
+    missing = missing_weight_files(snapshot, components) if components else missing_weight_files(snapshot)
     return [DOWNLOADING, *missing] if missing and downloading(repo) else missing
 
 
@@ -239,17 +241,39 @@ def build_report(*, deep: bool = True) -> dict[str, Any]:
                                 f"print(','.join(n for n in {VIDEO_MODULES!r} if not u.find_spec(n)) or 'ready')")
         add("videoEngine", f"{video['label']} 실행 환경 (diffusers)", ok and detail == "ready",
             detail=detail, hint="scripts/setup_video.sh")
-        missing = snapshot_missing(video["repo"], video["revision"])
-        add("videoWeights", f"{video['label']} 가중치 (@{video['revision'][:8]})", not missing,
+        def weights_missing(model: dict[str, Any]) -> list[str]:
+            missing = snapshot_missing(model["repo"], model["revision"])
+            if source := model.get("transformer"):
+                missing += snapshot_missing(source["repo"], source["revision"], ("transformer",))
+            return missing
+
+        def weights_label(model: dict[str, Any]) -> str:
+            return f"{model['label']} 가중치 (@{(model.get('transformer') or model)['revision'][:8]}"
+
+        missing = weights_missing(video)
+        add("videoWeights", weights_label(video) + ")", not missing,
             detail=", ".join(missing[:2]) + (f" 외 {len(missing) - 2}개" if len(missing) > 2 else ""),
             hint="docs/SETUP.md의 영상 모델 내려받기 명령 (작업 안에서는 받지 않습니다)")
+        for model in video_models(presets)[1:]:
+            source = model.get("transformer")
+            if (model["repo"], model["revision"]) == (video["repo"], video["revision"]) \
+                    and source in (None, video.get("transformer")):
+                continue  # 기본 모델이 이미 확인한 가중치를 다른 설정으로 쓰는 선택지다
+            missing = weights_missing(model)
+            add(f"videoWeights:{model['id']}", weights_label(model) + ", 선택)", not missing,
+                required=False, detail=", ".join(missing[:2]), hint="docs/SETUP.md의 영상 모델 내려받기 명령")
         # Readiness of libraries/files is distinct from the measured 36GB
         # feasibility of the approved quality settings. Keep those settings.
         high_resolution = video["width"] * video["height"] >= 1280 * 704
         memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-        add("videoMemoryBudget", "영상 기본 품질의 메모리 여유", not (high_resolution and memory <= 36 * 2**30),
-            required=False, detail="준비 상태와 실제 생성 안정성은 다릅니다.",
-            hint="현재 1280×704 fp32 VAE는 실측 48.2GB입니다. 같은 입력 비교 후 출력 설정을 선택하세요.")
+        if video.get("vaeTiling"):
+            # 타일 복원 기본값은 같은 기기에서 5초 720p를 최대 30.4GiB로 끝냈다(DECISIONS FastWan 절).
+            add("videoMemoryBudget", "영상 기본 품질의 메모리 여유", True, required=False,
+                detail=f"{video['vaeTiling']['tile']}px 타일 복원")
+        else:
+            add("videoMemoryBudget", "영상 기본 품질의 메모리 여유", not (high_resolution and memory <= 36 * 2**30),
+                required=False, detail="준비 상태와 실제 생성 안정성은 다릅니다.",
+                hint="현재 1280×704 fp32 VAE는 실측 48.2GB입니다. 같은 입력 비교 후 출력 설정을 선택하세요.")
 
     if deep:
         ok, detail = _run_python(Path(sys.executable), "import torch; print(torch.backends.mps.is_available())")

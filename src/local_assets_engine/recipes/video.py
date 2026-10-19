@@ -88,16 +88,21 @@ def prepare_video_params(params: dict[str, Any], presets: dict[str, Any], *, por
         raise PresetError(f"가로×세로는 {model['maxPixels']:,}픽셀({model['width']}×{model['height']}) 이하여야 합니다.")
     frames = int_param(params, "frames", model["frames"], 5, model["maxFrames"])
     frames -= (frames - 1) % 4
+    steps = int_param(params, "steps", model["steps"], 1, 100)
+    guidance = float_param(params, "guidance", model["guidance"], 1.0, 20.0)
+    negative = text_param(params, "negativePrompt") if "negativePrompt" in params else model.get("negativePrompt", "")
+    if (model.get("sampler") or {}).get("kind") == "dmd" and (
+            (steps, guidance) != (model["steps"], model["guidance"]) or negative):
+        # 증류 모델은 정해진 스텝에서만 배웠고 CFG 없이 돈다. 다른 값을 조용히 무시하지 않고 거절한다.
+        raise PresetError(f"{model['label']}은 {model['steps']}스텝·CFG 없음으로 고정입니다. "
+                          "steps·guidance·negativePrompt를 비워 두세요.")
     return {
         "videoModel": model["id"],
         # 요청이 대기하는 동안 설정 파일이 바뀌어도 고른 조건으로 실행한다.
         "videoModelConfig": deepcopy(model),
         "width": width, "height": height, "frames": frames, "fps": model["fps"],
         "seconds": round(frames / model["fps"], 2),
-        "steps": int_param(params, "steps", model["steps"], 1, 100),
-        "guidance": float_param(params, "guidance", model["guidance"], 1.0, 20.0),
-        "negativePrompt": text_param(params, "negativePrompt") if "negativePrompt" in params
-        else model.get("negativePrompt", ""),
+        "steps": steps, "guidance": guidance, "negativePrompt": negative,
     }
 
 
@@ -158,17 +163,27 @@ def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
         "width": p["width"], "height": p["height"], "frames": p["frames"], "fps": p["fps"],
         "steps": p["steps"], "guidance": p["guidance"], "seed": p["videoSeed"],
         "maxSequenceLength": model.get("maxSequenceLength", 512), "encode": model.get("encode", {}),
+        "transformer": model.get("transformer"), "sampler": model.get("sampler"),
+        "vaeTiling": model.get("vaeTiling"), "mpsHighWatermarkRatio": model.get("mpsHighWatermarkRatio"),
         "outputDir": str(video_dir), "result": str(video_dir / "result.json"),
     }
     request_path = video_dir / "request.json"
     request_path.write_text(json.dumps(request, ensure_ascii=False, indent=2), "utf-8")
-    with ctx.stage("video", f"영상 생성 ({model['label']})") as stage:
-        stage.progress(0, f"{p['width']}×{p['height']} · {p['frames']}프레임 · {p['steps']}스텝", force=True)
-        try:
-            stage.run([python, WORKER, "--request", request_path], cwd=video_dir,
-                      interpret=video_progress, retries=1)
-        except StageFailed as failure:
-            raise RuntimeError(explain_video_failure(failure)) from failure
+    # 복원은 새 프로세스에서 한다. 같은 프로세스에서 DiT를 내려도 MPS 메모리 약 8.5GiB가 남아
+    # VAE가 다시 쓰지 못했다. 단계마다 시간·최대 메모리가 따로 남는다.
+    for name, label, phase, detail in (
+        ("video", f"영상 생성 ({model['label']})", "denoise",
+         f"{p['width']}×{p['height']} · {p['frames']}프레임 · {p['steps']}스텝"),
+        ("video-decode", f"프레임 복원 ({model['label']})", "decode",
+         f"{model['vaeTiling']['tile']}px 타일" if model.get("vaeTiling") else "통째 복원"),
+    ):
+        with ctx.stage(name, label) as stage:
+            stage.progress(0, detail, force=True)
+            try:
+                stage.run([python, WORKER, "--request", request_path, "--phase", phase], cwd=video_dir,
+                          interpret=video_progress, retries=1)
+            except StageFailed as failure:
+                raise RuntimeError(explain_video_failure(failure)) from failure
 
     result = json.loads((video_dir / "result.json").read_text("utf-8"))
     sent, files = result["sent"], result["files"]
@@ -178,6 +193,8 @@ def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
             "model": p["videoModel"], "repo": model["repo"], "revision": model["revision"],
             "mode": result["mode"], "pipeline": result["model"].get("pipeline"),
             "scheduler": result["model"].get("scheduler"), "flowShift": result["model"].get("flowShift"),
+            "transformer": result["model"].get("transformer"), "sampler": result["model"].get("sampler"),
+            "vaeTiling": result["model"].get("vaeTiling"),
             # 파이프라인이 실제로 받은 문장. 다음 요청의 videoPrompt로 고쳐 보낼 수 있다.
             "prompt": sent["prompt"], "negativePrompt": sent["negativePrompt"],
             "promptEdited": p["videoPromptEdited"], "promptParts": p["videoPromptParts"], "camera": p["camera"],

@@ -134,9 +134,9 @@ def _video_inputs(presets: dict[str, Any]) -> Schema:
         "height": _integer(256, 2048, description=f"비우면 {default['height']}(세로 원본은 {default['width']}). {size}"),
         "frames": _integer(5, max(model["maxFrames"] for model in models), default["frames"],
                            "4의 배수+1로 내린다. 고른 모델의 maxFrames 이하"),
-        "steps": _integer(1, 100, default["steps"]),
-        "guidance": _number(1.0, 20.0, default["guidance"]),
-        "negativePrompt": _text(video.MAX_TEXT, "비우면 모델의 공식 부정 프롬프트"),
+        "steps": _integer(1, 100, default["steps"], "DMD 증류 모델은 모델 값만 받는다"),
+        "guidance": _number(1.0, 20.0, default["guidance"], "DMD 증류 모델은 1.0(CFG 없음)만 받는다"),
+        "negativePrompt": _text(video.MAX_TEXT, "비우면 모델의 공식 부정 프롬프트. DMD 증류 모델은 받지 않는다"),
     }
 
 

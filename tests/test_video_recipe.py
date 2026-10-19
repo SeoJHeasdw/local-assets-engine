@@ -24,9 +24,12 @@ sys.path.insert(0, {str(TESTS)!r})
 from test_video_worker import FakeBackend, fake_snapshot, fake_writer
 from local_assets_engine.workers import video_runner as worker
 
-request = worker.load_request(Path(sys.argv[-1]))
+request = worker.load_request(Path(sys.argv[sys.argv.index("--request") + 1]))
 snapshot = fake_snapshot(Path(request["outputDir"]) / "snapshot")
-worker.run(request, FakeBackend(snapshot), writer=fake_writer)
+if sys.argv[sys.argv.index("--phase") + 1] == "denoise":
+    worker.run_denoise(request, FakeBackend(snapshot))
+else:
+    worker.run_decode(request, FakeBackend(snapshot), writer=fake_writer)
 """
 
 
@@ -42,8 +45,14 @@ def write_presets(tmp_path, change):
     return path
 
 
-def test_repository_video_model_is_pinned_to_the_model_card_defaults():
-    model = presets()["videoModel"]
+def original():
+    return next(m for m in presets()["videoModels"] if m["id"] == "wan2.2-ti2v-5b")
+
+
+def test_default_is_the_distilled_model_and_the_original_keeps_the_model_card_defaults():
+    # 2026-10-19 같은 입력 비교 뒤 사용자가 FastWan을 기본으로 골랐다(DECISIONS).
+    assert presets()["videoModel"]["id"] == "fastwan2.2-ti2v-5b"
+    model = original()
     assert model["repo"] == "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
     assert model["revision"] == "b8fff7315c768468a5333511427288870b2e9635"
     assert (model["width"], model["height"], model["frames"], model["fps"]) == (1280, 704, 121, 24)
@@ -59,6 +68,56 @@ def test_config_rejects_unpinned_revisions_and_impossible_defaults(tmp_path):
     ):
         with pytest.raises(PresetError, match=message):
             load_presets(write_presets(tmp_path, change))
+
+
+FASTWAN = "fastwan2.2-ti2v-5b"
+
+
+def test_distilled_choice_borrows_only_the_transformer_and_pins_it():
+    model = presets()["videoModel"]
+    base = original()
+    assert (model["repo"], model["revision"]) == (base["repo"], base["revision"])
+    assert model["transformer"] == {"repo": "FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers",
+                                    "revision": "3e187042a324f6f5fb68fd22110a78725253de8f"}
+    assert model["sampler"] == {"kind": "dmd", "denoisingSteps": [1000, 757, 522], "shift": 5.0}
+    assert (model["steps"], model["guidance"], model["negativePrompt"]) == (3, 1.0, "")
+    # 원본 모델은 통째 복원 그대로다. 타일 복원은 고른 모델에만 붙는다.
+    assert "vaeTiling" not in base and "mpsHighWatermarkRatio" not in base
+    assert model["vaeTiling"] == {"tile": 512, "overlap": 128}
+
+
+def test_tiled_choice_differs_from_the_original_only_in_how_it_decodes():
+    base = original()
+    tiled = next(m for m in presets()["videoModels"] if m["id"] == "wan2.2-ti2v-5b-tiled")
+    changed = {key for key in base.keys() | tiled.keys() if base.get(key) != tiled.get(key)}
+    assert changed == {"id", "label", "hint", "vaeTiling", "mpsHighWatermarkRatio"}
+
+
+def test_config_rejects_impossible_distilled_and_tiling_settings(tmp_path):
+    def fastwan(change):
+        return lambda d: change(d["videoModel"])
+
+    for change, message in (
+        (fastwan(lambda m: m["transformer"].update(revision="main")), "transformer.revision"),
+        (fastwan(lambda m: m.update(steps=4)), "DMD"),
+        (fastwan(lambda m: m.update(guidance=5.0)), "DMD"),
+        (fastwan(lambda m: m["sampler"].update(kind="unipc")), "dmd만"),
+        (fastwan(lambda m: m["vaeTiling"].update(overlap=0)), "vaeTiling"),
+        (fastwan(lambda m: m.update(mpsHighWatermarkRatio=0)), "mpsHighWatermarkRatio"),
+    ):
+        with pytest.raises(PresetError, match=message):
+            load_presets(write_presets(tmp_path, change))
+
+
+def test_distilled_requests_keep_three_steps_without_cfg():
+    params, _ = video._prepare_text_to_video({"subject": "fox", "videoModel": FASTWAN, "concept": False}, presets(), None)
+    assert (params["steps"], params["guidance"], params["negativePrompt"]) == (3, 1.0, "")
+    assert (params["width"], params["height"], params["frames"]) == (1280, 704, 121)
+    for bad in ({"steps": 50}, {"guidance": 5.0}, {"negativePrompt": "blurry"}):
+        with pytest.raises(PresetError, match="3스텝·CFG 없음"):
+            video._prepare_text_to_video({"subject": "fox", "videoModel": FASTWAN, **bad}, presets(), None)
+    # 같은 값을 적어 보내는 것은 받는다.
+    video._prepare_text_to_video({"subject": "fox", "videoModel": FASTWAN, "steps": 3, "guidance": 1}, presets(), None)
 
 
 def test_composition_goes_into_the_first_frame_and_movement_only_into_the_video():
@@ -86,6 +145,7 @@ def test_an_edited_prompt_is_sent_verbatim_and_settings_are_snapped():
     params, _ = video._prepare_text_to_video({
         "subject": "fox", "videoPrompt": "  A fox.   The camera orbits.  ", "negativePrompt": "",
         "width": 1000, "height": 500, "frames": 50, "steps": 20, "guidance": 3.5, "concept": False,
+        "videoModel": "wan2.2-ti2v-5b",
     }, presets(), None)
     assert params["videoPrompt"] == "A fox. The camera orbits." and params["videoPromptEdited"] is True
     assert params["videoPromptParts"]["subject"] == "fox"
@@ -164,6 +224,30 @@ def test_image_to_video_runs_measured_and_records_the_sent_prompt(fake_engine):
     assert files["video/video.mp4"] == "results" and files["video/middle.png"] == "previews"
     assert files["video/input.png"] == "bases"
     assert files["video/request.json"] == files["video/result.json"] == "records"
+    # 두 단계 사이에 넘긴 latent와 중간 기록은 끝난 뒤 지워도 되는 중간 파일이다.
+    assert files["video/scratch/latents.pt"] == files["video/scratch/denoise.json"] == "intermediate"
+    assert [s["name"] for s in job["stages"]] == ["video", "video-decode"]
+
+
+def test_the_worker_request_carries_the_distilled_sampler_and_tiling(fake_engine):
+    store, runner = fake_engine
+    job = runner.run_job(runner.create("text-to-video", {
+        "subject": "fox", "videoModel": FASTWAN, "concept": False, "width": 256, "height": 256, "frames": 5,
+    })["id"])
+    assert job["state"] == "done", job["error"]
+    sent = json.loads((store.job_dir(job["id"]) / "video/request.json").read_text())
+    assert sent["transformer"]["repo"] == "FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers"
+    assert sent["sampler"]["denoisingSteps"] == [1000, 757, 522] and sent["steps"] == 3
+    assert sent["guidance"] == 1.0 and sent["negativePrompt"] == ""
+    assert sent["vaeTiling"] == {"tile": 512, "overlap": 128} and sent["mpsHighWatermarkRatio"] == 1.0
+    assert job["assets"][0]["meta"]["model"] == FASTWAN
+
+    job = runner.run_job(runner.create("text-to-video", {
+        "subject": "fox", "concept": False, "width": 256, "height": 256, "frames": 5, "steps": 2,
+        "videoModel": "wan2.2-ti2v-5b",
+    })["id"])
+    sent = json.loads((store.job_dir(job["id"]) / "video/request.json").read_text())
+    assert sent["transformer"] is sent["sampler"] is sent["vaeTiling"] is sent["mpsHighWatermarkRatio"] is None
 
 
 def test_text_to_video_animates_its_concept_or_uses_text_mode(fake_engine, monkeypatch):
@@ -176,7 +260,7 @@ def test_text_to_video_animates_its_concept_or_uses_text_mode(fake_engine, monke
         return [{"file": path, "error": None, "checks": {}, "asset": asset}]
 
     monkeypatch.setattr(video, "generate_candidates", concept)
-    base = {"subject": "fox", "width": 256, "height": 256, "frames": 5, "steps": 2, "seed": 3}
+    base = {"subject": "fox", "width": 256, "height": 256, "frames": 5, "seed": 3}
     job = runner.run_job(runner.create("text-to-video", base)["id"])
     assert job["state"] == "done", job["error"]
     concept_asset, clip = job["assets"]
@@ -241,3 +325,12 @@ def test_doctor_counts_only_complete_pinned_snapshots(tmp_path, monkeypatch):
     old = time.time() - doctor.DOWNLOAD_ACTIVE_S - 60
     os.utime(folder / "blobs/abc.incomplete", (old, old))
     assert doctor.snapshot_missing(repo, revision) == ["vae/*.safetensors"]
+    # 증류 DiT만 빌려 주는 스냅샷은 model_index.json 없이 transformer만 갖춘다.
+    lent = tmp_path / "models--FastVideo--FastWan" / "snapshots" / revision
+    fake_snapshot(lent)
+    import shutil as _shutil
+    for name in ("model_index.json", "vae", "text_encoder", "tokenizer", "scheduler"):
+        target = lent / name
+        _shutil.rmtree(target) if target.is_dir() else target.unlink()
+    assert doctor.snapshot_missing("FastVideo/FastWan", revision) == ["model_index.json"]
+    assert doctor.snapshot_missing("FastVideo/FastWan", revision, ("transformer",)) == []

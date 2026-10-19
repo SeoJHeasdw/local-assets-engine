@@ -17,7 +17,7 @@
 | `src/local_assets_engine/workers/trellis_infer.py`, `mesh_extract.py` | 감축 전 형상·복셀 PBR 저장, 동일 결과의 벡터화 연결 추출 |
 | `src/local_assets_engine/workers/quality_*.py` | 원본 표면 재구성, 형상 오차 제한 감축, 최종 UV·PBR 굽기 |
 | `src/local_assets_engine/workers/gltf_export.py` | 좌표·UV·PBR GLB 계약, 이전 KDTree 원본 복구 |
-| `src/local_assets_engine/workers/video_runner.py` | 영상 환경에서 Wan2.2 TI2V를 diffusers(MPS)로 실행, 파이프라인에 보낸 값 기록 |
+| `src/local_assets_engine/workers/video_runner.py` | 영상 환경에서 Wan2.2 TI2V(와 증류판 DiT·DMD 샘플러·타일 복원 옵션)를 diffusers(MPS)로 실행, 파이프라인에 보낸 값 기록 |
 | `src/local_assets_engine/uploads.py` | 20MB·1,677만 픽셀 이하 로컬 이미지 가져오기, 경로 없는 ID |
 | `tools/asset_edit.py`, `tools/edit_pixels.mjs` | 측정 프로세스에서 표면 편집 적용, 원본 형상 버퍼 보존 |
 | `electron-app/shared/editing.mjs`, `glb.mjs` | 미리보기·최종 저장이 공유하는 레이어 합성(`renderEdit`)·영역 마스크·표면 투영과 GLB 읽기 |
@@ -165,7 +165,7 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `text-to-video` | `subject`(필수), `motion`, `camera`, `style`, `preset`(`kind: "video"` 프리셋), `imageModel`, `seed`, `concept`, `videoPrompt`, `negativePrompt`, 영상 입력 | `video-cinematic`, 컨셉 이미지 1장, `concept: true` |
 | `image-to-video` | `uploadId`, `imagePath`(절대 경로), `source: {jobId, assetId}`(이미지) 중 하나, `subject`(없으면 원본의 설명·파일 이름), `motion`, `camera`, `style`, `seed`, `videoPrompt`, `negativePrompt`, 영상 입력 | 원본이 세로면 세로 크기 |
 | `selftest` | `steps` 1~10, `stepSeconds` 0~30, `failAt`(1부터 세는 단계 번호, `steps` 이하) | 2단계, 단계당 0.5초, 실패 없음 |
-| 영상 입력 | `videoModel`(등록된 id), `width`·`height` 256~2048(32의 배수로 내림, 곱이 `maxPixels` 이하), `frames` 5~`maxFrames`(4k+1로 내림), `steps` 1~100, `guidance` 1~20. `camera`는 `{shot, angle, move}`에 `video.camera`의 id | 모델 설정: 1280×704(세로 704×1280), 121프레임, 24fps, 50스텝, 5.0, 공식 부정 프롬프트 |
+| 영상 입력 | `videoModel`(등록된 id), `width`·`height` 256~2048(32의 배수로 내림, 곱이 `maxPixels` 이하), `frames` 5~`maxFrames`(4k+1로 내림), `steps` 1~100, `guidance` 1~20. DMD 모델은 `steps`·`guidance`가 모델 값과 같아야 하고 `negativePrompt`를 받지 않는다(다르면 400). `camera`는 `{shot, angle, move}`에 `video.camera`의 id | 모델 설정: 1280×704(세로 704×1280), 121프레임, 24fps. 기본 FastWan 3스텝·1.0·없음, 원본 Wan 50스텝·5.0·공식 부정 프롬프트 |
 
 후보 시드는 시작 시드부터 1씩 늘린다. 시드를 비우면 엔진이 무작위로 정하고 기록한다.
 
@@ -326,7 +326,8 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `step-<n>` | `python -m local_assets_engine.tools.selftest_step` | `@@progress` JSON 줄. `selftest` 전용, 모델 없음 |
 | `repair` | `python workers/gltf_export.py --input ... --output ...` | 없음. 기존 KDTree 원본을 새 작업으로 복구 |
 | `previz` | `python -m local_assets_engine.tools.previz_render` | `@@progress` JSON 줄, 렌더 호출 수 기준 |
-| `video` | `engines/video/.venv/bin/python workers/video_runner.py --request video/request.json` | `@@progress` JSON 줄만(가중치 확인·문장 해석·적재·잡음 제거 스텝·복원·저장). 모델 적재의 tqdm 막대는 무시 |
+| `video` | `engines/video/.venv/bin/python workers/video_runner.py --request video/request.json --phase denoise` | `@@progress` JSON 줄만(가중치 확인·문장 해석·적재·잡음 제거 스텝). 모델 적재의 tqdm 막대는 무시 |
+| `video-decode` | 같은 worker `--phase decode` | `@@progress` JSON 줄(VAE 적재·복원·저장) |
 
 - 이미지·3D·영상 생성은 GPU 혼잡 신호(`kIOGPUCommandBufferCallbackErrorTimeout`,
   `Command buffer execution failed`, `Insufficient Memory`)로 끊기면 10초 뒤 한 번 다시
@@ -604,13 +605,24 @@ GLB +Z). 사진처럼 비스듬히 누운 도구·무기에 쓴다. 세운 뒤�
 2. 첫 프레임이 구도를 정하므로 카메라의 샷 크기·앵글은 컨셉 이미지 프롬프트에도 넣고, 움직임은 영상 프롬프트에만 넣는다.
    영상 프롬프트는 `주제. 움직임. 카메라 문장. 스타일.` 순서로 조립해 `params.videoPrompt`에 두고 조각을
    `videoPromptParts`에 남긴다. 요청에 `videoPrompt`가 있으면 조립하지 않고 공백만 정리해 그대로 보낸다(`videoPromptEdited`).
-3. 레시피가 `video/request.json`을 쓰고 측정 단계 `video`에서 worker를 실행한다. worker는 고정된 커밋의 스냅샷이
-   완전한지(샤드까지) 먼저 확인하고, 없으면 내려받지 않고 SETUP 안내로 실패한다(`HF_HUB_OFFLINE`, `local_files_only`).
-4. UMT5로 문장을 바꾼 뒤 인코더를 내리고, DiT(bf16)를 올려 잡음을 제거한 뒤 내리고, VAE(float32)로 복원한다.
+3. 레시피가 `video/request.json`을 쓰고 같은 worker를 두 측정 단계로 실행한다. `video`(`--phase denoise`)가 잡음을
+   제거해 `video/scratch/latents.pt`와 `scratch/denoise.json`(보낸 값·시간)을 남기고, `video-decode`(`--phase decode`)가
+   새 프로세스에서 VAE만 올려 복원한다. 한 프로세스에서 DiT를 내려도 MPS 메모리 약 8.5GiB가 남아 복원이 쓰지 못했기
+   때문이다. 두 파일은 보관 분류 `intermediate`다. worker는 고정된 커밋의 스냅샷이 완전한지(샤드까지) 먼저 확인하고,
+   없으면 내려받지 않고 SETUP 안내로 실패한다(`HF_HUB_OFFLINE`, `local_files_only`).
+4. UMT5로 문장을 바꾼 뒤 인코더를 내리고, DiT(bf16)를 올려 잡음을 제거한다. 복원 단계는 VAE(float32)로 복원한다.
    `image-to-video`는 `WanImageToVideoPipeline`의 `expand_timesteps` 경로로 첫 프레임 latent를 고정한다. 시드는 CPU
-   생성기라 같은 버전에서 재현된다.
+   생성기라 같은 버전에서 재현된다. 모델 설정의 선택 키가 이 순서를 바꾸지 않고 부품만 바꾼다.
+
+   | 모델 설정 키 | 동작 |
+   | --- | --- |
+   | `transformer: {repo, revision}` | 같은 구조의 DiT만 이 스냅샷에서 불러온다. 문장 인코더·VAE·설정은 `repo`·`revision`의 것을 쓴다. 두 스냅샷 모두 완전해야 시작한다(빌린 쪽은 `transformer/`만 본다) |
+   | `sampler: {kind: "dmd", denoisingSteps, shift}` | 파이프라인의 스케줄러를 DMD 샘플러로 바꾼다. `FlowMatchEulerDiscreteScheduler(shift)` 학습 일정에서 `1000 − step` 자리의 timestep을 쓰고, 매 스텝 x0 = x − σ·v, 마지막이 아니면 다음 σ로 새 잡음과 섞는다. 다시 섞을 잡음은 처음 잡음을 뽑은 CPU 생성기에서 이어 뽑는다. CFG는 없다(`guidance` 1.0) |
+   | `vaeTiling: {tile, overlap}` | 복원 단계만 같은 모양의 타일로 나눠 복원한다(32의 배수). 축마다 `tile` 이하에서 가장 적은 수의 타일을 고르고, 이웃과 정확히 `overlap`만큼 겹치도록 타일 길이를 줄여 고르게 놓는다(1280×704 → 512×416 타일 3×2). 타일 안은 diffusers 0.40.0 `tiled_decode`와 같은 순서(프레임별 `post_quant_conv` → 캐시를 쓰는 decoder → `unpatchify`)이고, 끝난 타일은 곧바로 CPU로 옮겨 겹침마다 합이 1인 선형 가중치로 섞은 뒤 [-1, 1]로 자른다. 이미지→영상의 첫 프레임 인코딩은 통째로 한다. 통째 복원과 픽셀이 조금 다르다 |
+   | `mpsLowWatermarkRatio` | worker 시작 전에 `PYTORCH_MPS_LOW_WATERMARK_RATIO`로 넣는다(0보다 크고 1.7 이하). 이 선을 넘으면 PyTorch가 캐시를 놓고 명령을 일찍 내보낸다. 높은 상한은 기본(1.7)이라 메모리 부족으로 멈추지 않는다. 출력은 같다. 실제 값은 `result.json`의 `model.mpsWatermarks`, 단계별 MPS 할당은 `mpsMemory` |
 5. worker가 `video/video.mp4`(H.264, CRF·프리셋은 모델 설정의 `encode`), `first.png`·`middle.png`·`last.png`,
-   `result.json`(보낸 값 `sent`, 단계별 초, 스텝별 초, MPS 드라이버 최대 할당, 버전)을 쓴다. 인코더를 닫은 뒤 MP4를
+   `result.json`(보낸 값 `sent`, 단계별 초, 스텝별 초, MPS 드라이버 최대 할당, 단계 경계의 MPS 할당 `mpsMemory`, 버전)을 쓴다.
+   복원 뒤 값 범위 변환(x·0.5 + 0.5, 자르기)은 CPU에서 한다(같은 값). 인코더를 닫은 뒤 MP4를
    다시 디코드해 프레임 수·크기가 요청과 같을 때만 `verified`를 남기고 성공한다. 잘린 파일이면 실패한다.
 6. 엔진이 영상을 `pending` 에셋(`kind: "video"`, `role: "final"`)으로 등록한다. 미리보기는 가운데 프레임이다.
 
@@ -618,6 +630,7 @@ GLB +Z). 사진처럼 비스듬히 누운 도구·무기에 쓴다. 세운 뒤�
 | --- | --- |
 | `model`, `repo`, `revision`, `mode` | 모델 id, 저장소·커밋, `i2v`·`t2v` |
 | `pipeline`, `scheduler`, `flowShift` | worker가 실제로 쓴 파이프라인·스케줄러와 flow shift |
+| `transformer`, `sampler`, `vaeTiling` | 빌린 DiT의 저장소·커밋, DMD 샘플러가 쓴 timestep·σ, 타일 복원 설정. 원본 경로면 `null` |
 | `prompt`, `negativePrompt` | 파이프라인이 받은 문장(worker 반환값). 다음 요청의 `videoPrompt`로 고쳐 보낸다 |
 | `promptEdited`, `promptParts`, `camera` | 사람이 고친 문장인지, 조립 조각(주제·움직임·카메라 문장·스타일), 고른 카메라 id |
 | `width`, `height`, `frames`, `fps`, `seconds`, `steps`, `guidance`, `seed` | 보낸 생성 조건 |

@@ -13,11 +13,11 @@
 | CPU 표면·PBR 도구(scikit-image 0.26.0, point-cloud-utils 0.34.0, xatlas) | 설치됨 (2026-09-17). `scripts/setup_trellis.sh`에 포함 |
 | 품질본 UV용 xatlas 병합 수정 빌드 (`engines/xatlas`, 소스 340KB를 받아 dylib 2개 약 450KB) | 빌드함 (2026-10-19, Apple clang 21.0.0). `scripts/setup_trellis.sh`가 부르고 `scripts/setup_xatlas.sh`로 따로 실행할 수 있다. Command Line Tools의 `clang++`만 쓴다(Xcode 불필요). 없으면 휠로 펼쳐 느리다. 컴파일러를 갱신해도 다시 빌드하지 않는다(근거는 [DECISIONS](DECISIONS.md)) |
 | Hugging Face 로그인, DINOv3 승인 | 완료 (2026-09-16). `npm run doctor`에서 3D 생성 ✓ |
-| 영상 모델 Wan2.2 TI2V 5B (환경 `engines/video`, 가중치 34.2GB) | 설치됨 (2026-09-24). 가중치 sha256 확인, `npm run doctor`에서 영상 생성 ✓. 아래 5단계의 4번(첫 측정) 진행 중 |
+| 영상 모델 Wan2.2 TI2V 5B (환경 `engines/video`, 가중치 34.2GB) | 설치됨 (2026-09-24). 가중치 sha256 확인. 문장 인코더·VAE는 기본 모델도 이것을 쓴다. 아래 5단계 |
 | 건축 키트 CC0 재질 (Poly Haven `raw_plank_wall` 4k·`rough_wood` 2k, 48MB) | 받음 (2026-10-16). 새 기기에서는 `.venv/bin/python -m local_assets_engine.materials fetch` |
 | 지형·바위 CC0 스캔 (`scanLibrary`: Poly Haven 질감 5종·바위 모델 3종, ambientCG `Grass004`, 약 260MB) | 받음 (2026-10-17). 같은 명령이 함께 받는다. `--scan <id>`로 하나만 받을 수 있다 |
 | 나무 CC0 스캔 (`scanLibrary`: Poly Haven 껍질 질감 3종 4k, 나무 모델의 잎·잔가지 텍스처 3종, 약 271MB) | 받음 (2026-10-17). 같은 명령이 함께 받는다 |
-| 3스텝 증류판 FastWan2.2-TI2V-5B 트랜스포머 (10.0GB) | 사용자가 내려받음 (2026-09-24). 엔진 연결 전. 다음 작업 시작 때 sha256 `a1cf4acd5d02…`로 완료를 확인한다. 아래 6단계 |
+| 3스텝 증류판 FastWan2.2-TI2V-5B 트랜스포머 (10.0GB) | 받음 (2026-09-24), sha256 확인 (2026-10-19). 기본 영상 모델(2026-10-19 사용자 승인), `npm run doctor`에서 영상 생성 ✓. 아래 6단계 |
 
 ## 0. 가중치 내려받기가 끊길 때
 
@@ -169,9 +169,10 @@ Qwen3-Image는 오픈웨이트가 없다(2026-09-16 조회에서 저장소 없�
    ```bash
    scripts/setup_video.sh
    ```
-3. `npm run doctor`에서 "영상 생성"이 ✓인지 본다. 가중치 항목이 ✗이면 빠진 파일 이름이 함께 나온다.
-4. 첫 측정. 같은 설명·시드로 텍스트 모드와 컨셉 이미지→영상을 한 번씩 만든다. 기본값은 모델 카드 값
-   (1280×704, 121프레임, 50스텝)이라 한 편에 오래 걸릴 수 있다. 앱의 환경 화면 → 측정 기록이나 `npm run bench`로
+3. `npm run doctor`에서 Wan2.2 실행 환경 항목이 ✓인지 본다. "영상 생성"은 기본 모델이 쓰는 6단계의 DiT까지 받아야 ✓가
+   된다. 가중치 항목이 ✗이면 빠진 파일 이름이 함께 나온다.
+4. 첫 측정. 6단계까지 마친 뒤 같은 설명·시드로 텍스트 모드와 컨셉 이미지→영상을 한 번씩 만든다. 기본 모델(FastWan)로
+   5초 한 편에 13~14분 걸린다. 앱의 환경 화면 → 측정 기록이나 `npm run bench`로
    단계별 시간과 최대 메모리를 본다.
    ```bash
    .venv/bin/python -m local_assets_engine run text-to-video --params '{"subject":"a red fox in a snowy pine forest",
@@ -181,18 +182,24 @@ Qwen3-Image는 오픈웨이트가 없다(2026-09-16 조회에서 저장소 없�
    ```
    메모리가 모자라 끊기면 `"width":832,"height":480` 또는 `"frames":81`로 줄인 결과를 같은 시드로 만든다.
    결과는 `output/jobs/<작업 ID>/video/`의 `video.mp4`, 보낸 문장·설정·스텝별 시간은 같은 폴더의 `result.json`이다.
-5. 결과를 보고 기본값(해상도·프레임·스텝)을 고른다. 바꾸면 `config/presets.json`의 `videoModel`을 고치고
-   비교 결과를 [DECISIONS](DECISIONS.md)에 남긴다.
 
-## 6. 3스텝 증류판 받기 (FastWan2.2-TI2V-5B)
+## 6. 기본 영상 모델 받기 (FastWan2.2-TI2V-5B, 3스텝 증류판)
 
-1280×704·121프레임을 50스텝으로 만들면 이 기기에서 1시간 30분 넘게 걸린다(측정과 판단은
-[DECISIONS](DECISIONS.md)의 "첫 측정"). 같은 모델을 3스텝으로 증류한 판의 트랜스포머만 받는다. 라이선스는
-Apache-2.0이고 게이트가 없다. text_encoder·vae는 원본과 sha256이 같아서 받지 않는다(원본 캐시를 쓴다).
+원본 50스텝은 1280×704·121프레임 한 편에 이 기기에서 약 2시간이 걸린다(추정, [DECISIONS](DECISIONS.md)의 FastWan 절).
+기본 모델은 같은 모델을 3스텝으로 증류한 판이고, 그 트랜스포머만 받는다. 라이선스는 Apache-2.0이고 게이트가 없다.
+text_encoder·vae는 원본과 sha256이 같아서 받지 않는다(5단계의 원본 캐시를 쓴다).
 
 ```bash
 for i in $(seq 1 40); do HF_HUB_DISABLE_XET=1 .venv/bin/hf download FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers \
   --revision 3e187042a324f6f5fb68fd22110a78725253de8f --include "transformer/*" && break; sleep 15; done
 ```
 
-엔진은 아직 이 모델을 쓰지 않는다. 3스텝 샘플러와 VAE 타일 복원을 넣은 뒤 앱의 영상 모델 선택지에 나온다.
+받은 파일의 sha256이 아래와 같은지 확인한다(HF 기록의 `lfs_sha256`과 같다). 10GB라 30초쯤 걸린다.
+
+```bash
+shasum -a 256 ~/.cache/huggingface/hub/models--FastVideo--FastWan2.2-TI2V-5B-FullAttn-Diffusers/snapshots/3e187042a324f6f5fb68fd22110a78725253de8f/transformer/diffusion_pytorch_model.safetensors
+# a1cf4acd5d0242ca0cad68e115064f4ac7e748686c9cf0da050ce87decc6b9bf
+```
+
+`npm run doctor`의 "FastWan2.2 TI2V 5B (3스텝) 가중치 (@3e187042)"와 "영상 생성"이 ✓이면 된다. 3스텝·CFG 없음으로
+고정이라 요청의 `steps`·`guidance`·`negativePrompt`는 비워 둔다.
