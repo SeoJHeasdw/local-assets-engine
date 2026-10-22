@@ -467,6 +467,21 @@ GLB +Z). 사진처럼 비스듬히 누운 도구·무기에 쓴다. 세운 뒤�
 
 ## 건축 키트 계약
 
+### 수공예 야시장 키트 (`market-kit`)
+
+`recipes/market_kit.py`가 `pieces`(32종 목록의 비어 있지 않은 부분집합)와 `seed`(0~2147483647)를 검증한다.
+`tools/market_build.py`는 기존 단일 생성 차선과 측정 프로세스 안에서 Blender로 절차 모델·공유 재질·반복 질감을 만든다.
+외부 모델이나 데이터를 내려받지 않는다. 이미지 생성·TRELLIS 품질 기본값은 바꾸지 않는다.
+
+산출물은 `market/SM_<부품>.fbx`·`.glb`, `textures/T_<역할>.png`, `preview_<부품>.png`,
+투명 `icons/<부품>.png`, `review.png`, `market.json`이다. 각 FBX를 다시 불러와 삼각형 수와 경계를 비교한다.
+`market.json`은 재질의 색·거칠기·금속성, 메시 노드별 재질 역할, Unity 경계, 내보내기 차이를 소유한다.
+좌표는 Unity (x,y,z) = Blender (X,Z,Y), 미터이며 캐릭터의 눈·발·팔 등 움직일 부품의 원점을 보존한다.
+이 좌표 계약을 맞추기 위해 FBX를 쓸 때 선택한 루트에 Blender Z축 180° 보정을 적용한다. FBX를 다시
+불러온 검사는 이 보정 자세와 비교하고, GLB·검수 렌더를 쓰기 전에 원래 자세를 복원한다.
+고정 메시를 재질별로 묶거나 충돌체·상호작용·빛을 연결하는 작업은 게임 쪽 가져오기 도구의 책임이다.
+자동 내보내기 실패는 findings로 올리며 승인으로 바꾸지 않는다.
+
 `building-kit`은 게임 격자에 맞춘 모듈 부품을 Blender로 만들고, 모든 부품을 CC0 스캔 재질로 만든 트림 시트 한 장에
 매핑한다. 생성 모델을 쓰지 않는다. 재질은 `presets.json`의 `buildingKit.materials`가 URL·md5로 고정하고
 `python -m local_assets_engine.materials fetch`가 `models/materials/<id>/`(Git 제외)에 받는다. 작업 안에서는 받지 않는다.

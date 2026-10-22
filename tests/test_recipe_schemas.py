@@ -79,6 +79,7 @@ def world(tmp_path_factory):
     color = {"id": "c1", "type": "color", "to": "#112233"}
     stamp = {"id": "s1", "type": "stamp", "uploadId": upload}
     bases = {
+        "market-kit": [{"pieces": ["lantern_paper", "player"]}],
         "image": [{"subject": "red potion"}],
         "text-to-3d": [{"subject": "wooden crate"}],
         "image-to-3d": [{"source": image}],

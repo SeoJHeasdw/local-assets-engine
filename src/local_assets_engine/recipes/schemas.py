@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 from ..presets import CAMERA_PARTS, image_models, video_models
 from ..uploads import ID_PATTERN as UPLOAD_ID
-from . import building_kit, edit_asset, game_asset, image, previz, scan_mesh, selftest, terrain_texture, tree, video
+from . import building_kit, edit_asset, game_asset, image, market_kit, previz, scan_mesh, selftest, terrain_texture, tree, video
 from .base import MAX_SEED
 
 Schema = dict[str, Any]
@@ -417,6 +417,10 @@ def _selftest(_presets: dict[str, Any]) -> Schema:
 
 
 SCHEMAS: dict[str, Callable[[dict[str, Any]], Schema]] = {
+    "market-kit": lambda presets: _object({
+        "pieces": {"type": "array", "minItems": 1, "items": _choice(list(market_kit.PIECES))},
+        "seed": _integer(0, 2**31-1, 221022),
+    }),
     "image": _image,
     "text-to-3d": _text_to_3d,
     "image-to-3d": _image_to_3d,
