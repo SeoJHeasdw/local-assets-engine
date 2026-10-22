@@ -467,6 +467,21 @@ GLB +Z). 사진처럼 비스듬히 누운 도구·무기에 쓴다. 세운 뒤�
 
 ## 건축 키트 계약
 
+### maxmax 크리처 키트 (`creature-kit`)
+
+`recipes/creature_kit.py`가 `pieces`(크리처 8종과 `player`의 비어 있지 않은 부분집합)와 `seed`를 검증한다.
+`tools/creature_shapes.py`(numpy만, Blender 없이 테스트)가 종마다 SDF 부품·재질 역할·칠·눈을 정의하고,
+`tools/creature_build.py`가 같은 단일 생성 차선의 측정 프로세스 안에서 Blender로 만든다:
+고해상 마칭 큐브 메시(재질 역할 색·매끄러움·금속성·세부 정점색, 중간 크기 기복) → 감축·UV → Cycles 굽기
+(색·매끄러움·금속성은 방출, 노멀은 접선 공간, AO) → 몸 칸 0, 눈 칸 1, 발광 칸 2로 합치기 → LOD1(45%).
+맵은 maxmax 계약 `T_<이름>_basecolor`·`_normal`(OpenGL)·`_metallicsmoothness`(R 금속, G AO, A 매끄러움)다.
+플레이어는 Unity Humanoid 이름의 T자세 뼈대에 SDF 부품별 거리로 가중치를 주고 `Idle`·`Walk`·`Run`·`Swing`·
+`CrouchIdle`·`CrouchWalk`와 이름순 첫 테이크 `0_TPose`를 굽는다(Unity는 첫 테이크로 기본 자세를 정한다).
+작업복은 회색 영역 마스크로 색 맵 4장(`T_player_<a~d>_basecolor`)을 만든다. 크리처 FBX는 축 변환을 굽고
+Blender Z축 반 바퀴를 더해 Unity +Z가 앞이다(눈 위치로 확인). 원점은 바닥 가운데다. 산출물은
+`creatures/<id>/`의 FBX·GLB·PNG·`preview.png`·`piece.json`·`piece.blend`와 `creatures.json`·`lineup*.png`이다.
+삼각형이 maxmax 예산(크리처 3천~8천, 플레이어 1만~1.5만)을 벗어나면 findings로 알린다.
+
 ### 수공예 야시장 키트 (`market-kit`)
 
 `recipes/market_kit.py`가 `pieces`(32종 목록의 비어 있지 않은 부분집합)와 `seed`(0~2147483647)를 검증한다.

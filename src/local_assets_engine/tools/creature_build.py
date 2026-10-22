@@ -1,0 +1,992 @@
+"""Creature kit stage: SDF shapes (creature_shapes) -> high mesh -> game mesh, baked maps, FBX.
+
+Blender +Z up, the creature faces -Y. The FBX export bakes the axis change, so in Unity the
+creature faces +Z, its pivot is the bottom centre and the root has identity rotation.
+Body textures follow the game's map contract: T_<name>_basecolor (sRGB), _normal (OpenGL),
+_metallicsmoothness (R metallic, G AO, A smoothness). Material slots: 0 Body, 1 Eye, 2 Glow.
+The player is a Humanoid-named skeleton with Idle/Walk/Run/Swing/CrouchIdle/CrouchWalk takes.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+import bpy
+import numpy as np
+from mathutils import Matrix, Quaternion, Vector
+from PIL import Image
+from skimage.measure import marching_cubes
+
+from . import progress_line
+from .creature_shapes import (DETAIL_KINDS, PIECES, PLAYER_BONES, PLAYER_OUTFITS, Spec, hex_color, raycast_front,
+                              relief, sample_grid, sdf_normal, srgb_to_linear, surface)
+
+SLOTS = ("Body", "Eye", "Glow")
+FPS = 30
+
+
+# ---------------------------------------------------------------- scene helpers
+
+def reset() -> None:
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.unit_settings.system = "METRIC"
+    scene.render.engine = "CYCLES"
+    scene.render.fps = FPS
+    scene.cycles.device = "CPU"
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        prefs.compute_device_type = "METAL"
+        prefs.get_devices()
+        devices = [d for d in prefs.devices if d.type == "METAL"]
+        for device in devices:
+            device.use = True
+        if devices:
+            scene.cycles.device = "GPU"
+    except (KeyError, TypeError, AttributeError):
+        pass
+    world = bpy.data.worlds.new("World")
+    scene.world = world
+
+
+def activate(obj, *others) -> None:
+    for o in list(bpy.context.selected_objects):
+        o.select_set(False)
+    for o in (obj, *others):
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+
+
+def mesh_object(name: str, verts, faces) -> bpy.types.Object:
+    me = bpy.data.meshes.new(name)
+    faces = faces.tolist() if isinstance(faces, np.ndarray) else [list(f) for f in faces]
+    me.from_pydata(np.asarray(verts, dtype=float).tolist(), [], faces)
+    me.update()
+    obj = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(obj)
+    me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), dtype=bool))
+    return obj
+
+
+def verts_of(obj) -> np.ndarray:
+    co = np.empty(len(obj.data.vertices) * 3)
+    obj.data.vertices.foreach_get("co", co)
+    return co.reshape(-1, 3)
+
+
+def set_point_color(obj, name: str, rgb: np.ndarray) -> None:
+    attr = obj.data.color_attributes.get(name) or obj.data.color_attributes.new(name, "FLOAT_COLOR", "POINT")
+    rgba = np.ones((len(rgb), 4))
+    rgba[:, :3] = rgb
+    attr.data.foreach_set("color", rgba.ravel())
+
+
+def ellipsoid_mesh(name, center, axes, radii, segments=16, rings=8):
+    """UV-sphere ellipsoid with semi-axes radii along the given unit axes (columns: right, up, out)."""
+    verts, faces = [], []
+    verts.append((0, 0, -1))
+    for i in range(1, rings):
+        theta = math.pi * i / rings
+        for j in range(segments):
+            phi = 2 * math.pi * j / segments
+            verts.append((math.sin(theta) * math.cos(phi), math.sin(theta) * math.sin(phi), -math.cos(theta)))
+    verts.append((0, 0, 1))
+    top = len(verts) - 1
+    for j in range(segments):
+        faces.append((0, 1 + (j + 1) % segments, 1 + j))
+    for i in range(rings - 2):
+        a, b = 1 + i * segments, 1 + (i + 1) * segments
+        for j in range(segments):
+            j2 = (j + 1) % segments
+            faces.append((a + j, a + j2, b + j2, b + j))
+    last = 1 + (rings - 2) * segments
+    for j in range(segments):
+        faces.append((last + j, last + (j + 1) % segments, top))
+    local = np.array(verts) * np.asarray(radii)
+    world = np.asarray(center) + local @ np.asarray(axes).T
+    return mesh_object(name, world, faces)
+
+
+def join(objects, name):
+    activate(objects[0], *objects[1:])
+    bpy.ops.object.join()
+    obj = bpy.context.view_layer.objects.active
+    obj.name = name
+    obj.data.name = name
+    return obj
+
+
+def triangles(obj) -> int:
+    return sum(len(p.vertices) - 2 for p in obj.data.polygons)
+
+
+def apply_modifier(obj, mod) -> None:
+    activate(obj)
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+
+
+def duplicate(obj, name):
+    copy = obj.copy()
+    copy.data = obj.data.copy()
+    copy.name = name
+    copy.data.name = name
+    bpy.context.scene.collection.objects.link(copy)
+    return copy
+
+
+# ---------------------------------------------------------------- geometry
+
+def eye_frame(spec: Spec, eye):
+    p, n = raycast_front(spec, eye.x, eye.z)
+    up = np.array([0.0, 0.0, 1.0]) - n * n[2]
+    up /= np.linalg.norm(up)
+    right = np.cross(up, n)
+    a = math.radians(eye.tilt * (1 if eye.x >= 0 else -1))
+    right, up = right * math.cos(a) + up * math.sin(a), -right * math.sin(a) + up * math.cos(a)
+    return p, n, right, up
+
+
+def eye_parts(spec: Spec):
+    """Eye meshes (Eye slot) and their catchlights (body texture, white)."""
+    eyes, glints = [], []
+    for k, eye in enumerate(spec.eyes):
+        p, n, right, up = eye_frame(spec, eye)
+        depth = eye.depth or 0.35 * eye.w
+        center = p - n * depth * 0.45
+        axes = np.stack([right, up, n], axis=1)
+        eyes.append((ellipsoid_mesh(f"eye{k}", center, axes, (eye.w / 2, eye.h / 2, depth)), eye))
+        if not eye.glint:
+            continue
+        # Catchlights keep one light direction (upper left as seen from the front) on both eyes.
+        world_right = np.array([1.0, 0.0, 0.0])
+        for (u, v, size) in ((-0.26, 0.24, 0.2), (0.2, -0.22, 0.09)):
+            du, dv = u * eye.w, v * eye.h
+            r_axis = world_right - n * (world_right @ n)
+            r_axis /= np.linalg.norm(r_axis)
+            u_axis = np.cross(n, r_axis)
+            s = (du / (eye.w / 2)) ** 2 + (dv / (eye.h / 2)) ** 2
+            out = depth * math.sqrt(max(1 - s, 0.05))
+            c = center + r_axis * du + u_axis * dv + n * (out - depth * 0.08)
+            g_axes = np.stack([r_axis, u_axis, n], axis=1)
+            glints.append((ellipsoid_mesh(f"glint{k}", c, g_axes, (eye.w * size * 0.5, eye.w * size * 0.55, depth * 0.2), 10, 6), eye))
+    return eyes, glints
+
+
+def high_mesh(spec: Spec, seed: int):
+    voxel = spec.voxel or spec.height / 230
+    field, origin, h = sample_grid(spec, voxel)
+    verts, faces, _, _ = marching_cubes(field, level=0.0, spacing=(h, h, h), allow_degenerate=False)
+    verts = verts + origin
+    # marching_cubes winds faces so their normals follow the field's gradient: outward for an SDF.
+    n = sdf_normal(spec, verts)
+    attrs = surface(spec, verts, n, seed)
+    verts = verts + n * relief(spec, verts, attrs["detail"], seed)[:, None]
+    obj = mesh_object(f"{spec.name}_high", verts, faces)
+    set_point_color(obj, "Col", attrs["color"])
+    set_point_color(obj, "Gloss", np.repeat(attrs["gloss"][:, None], 3, axis=1))
+    set_point_color(obj, "Metal", np.repeat(attrs["metal"][:, None], 3, axis=1))
+    d = attrs["detail"]
+    k = {name: d[:, i] for i, name in enumerate(DETAIL_KINDS)}
+    fine = np.stack([k["fur"] + k["feather"] * 0.6 + k["skin"] * 0.15,
+                     k["moss"] + k["stone"] + k["smoke"] * 0.5 + k["vine"] + k["leather"] * 0.5,
+                     k["cloth"]], axis=1)
+    set_point_color(obj, "Fine", np.clip(fine, 0, 1))
+    if spec.name == "player":
+        set_point_color(obj, "Outfit", np.repeat(role_weight(spec, verts, n, seed, "outfit")[:, None], 3, axis=1))
+    return obj, attrs
+
+
+def role_weight(spec: Spec, p, n, seed, role):
+    """Weight of one material role after painting (player outfit mask)."""
+    from .creature_shapes import Noise, ownership
+    noise = Noise(seed)
+    w, owners = ownership(spec, p)
+    out = np.zeros(len(p))
+    for j, prim in enumerate(owners):
+        if prim.mat == role:
+            out += w[:, j]
+    for paint in spec.paints:
+        m = np.clip(paint.mask(p, n, noise), 0, 1)
+        out = out * (1 - m) + (1.0 if paint.mat == role else 0.0) * m
+    return out
+
+
+def glint_attrs(objs):
+    for obj, _ in objs:
+        count = len(obj.data.vertices)
+        set_point_color(obj, "Col", np.ones((count, 3)))
+        set_point_color(obj, "Gloss", np.full((count, 3), 0.85))
+        set_point_color(obj, "Metal", np.zeros((count, 3)))
+        set_point_color(obj, "Fine", np.zeros((count, 3)))
+        if obj.data.color_attributes.get("Outfit") is None:
+            set_point_color(obj, "Outfit", np.zeros((count, 3)))
+
+
+def decimate_to(obj, faces: int) -> None:
+    mod = obj.modifiers.new("decimate", "DECIMATE")
+    mod.ratio = min(1.0, faces / max(triangles(obj), 1))
+    mod.use_collapse_triangulate = True
+    apply_modifier(obj, mod)
+
+
+def unwrap(obj) -> None:
+    activate(obj)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(angle_limit=math.radians(62), island_margin=0.004, area_weight=0.0)
+    bpy.ops.uv.pack_islands(rotate=True, margin=0.004)
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+
+# ---------------------------------------------------------------- baking
+
+def source_material():
+    """High-mesh material: emission from a chosen attribute, or a bumped BSDF for the normal pass."""
+    mat = bpy.data.materials.new("BakeSource")
+    nt = mat.node_tree
+    nodes, links = nt.nodes, nt.links
+    nodes.clear()
+    out = nodes.new("ShaderNodeOutputMaterial")
+    emit = nodes.new("ShaderNodeEmission")
+    attr = nodes.new("ShaderNodeAttribute")
+    attr.attribute_type = "GEOMETRY"
+    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+    fine = nodes.new("ShaderNodeAttribute")
+    fine.attribute_name = "Fine"
+    sep = nodes.new("ShaderNodeSeparateColor")
+    links.new(fine.outputs["Color"], sep.inputs["Color"])
+    coords = nodes.new("ShaderNodeTexCoord")
+    total = None
+    # Fur strokes (stretched noise), coarse grain (moss, stone, smoke), and a fine cloth weave.
+    for channel, scale, stretch, amount in (("Red", 170.0, (1.0, 1.0, 0.35), 1.0), ("Green", 85.0, (1, 1, 1), 1.2),
+                                            ("Blue", 320.0, (1, 1, 1), 0.5)):
+        mapping = nodes.new("ShaderNodeMapping")
+        mapping.inputs["Scale"].default_value = stretch
+        links.new(coords.outputs["Object"], mapping.inputs["Vector"])
+        tex = nodes.new("ShaderNodeTexNoise")
+        tex.inputs["Scale"].default_value = scale
+        tex.inputs["Detail"].default_value = 5.0
+        links.new(mapping.outputs["Vector"], tex.inputs["Vector"])
+        mul = nodes.new("ShaderNodeMath")
+        mul.operation = "MULTIPLY"
+        links.new(tex.outputs["Fac"], mul.inputs[0])
+        links.new(sep.outputs[channel], mul.inputs[1])
+        scaled = nodes.new("ShaderNodeMath")
+        scaled.operation = "MULTIPLY"
+        scaled.inputs[1].default_value = amount
+        links.new(mul.outputs[0], scaled.inputs[0])
+        if total is None:
+            total = scaled
+        else:
+            add = nodes.new("ShaderNodeMath")
+            add.operation = "ADD"
+            links.new(total.outputs[0], add.inputs[0])
+            links.new(scaled.outputs[0], add.inputs[1])
+            total = add
+    bump = nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.55
+    bump.inputs["Distance"].default_value = 0.0012
+    links.new(total.outputs[0], bump.inputs["Height"])
+    links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    links.new(attr.outputs["Color"], emit.inputs["Color"])
+    return mat, {"out": out, "emit": emit, "attr": attr, "bsdf": bsdf}
+
+
+def bake_target(obj, size: int):
+    mat = bpy.data.materials.new("BakeTarget")
+    obj.data.materials.clear()
+    obj.data.materials.append(mat)
+    tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
+    mat.node_tree.nodes.active = tex
+    return tex
+
+
+def bake_maps(spec: Spec, high, low, folder: Path, stem: str, outfit: bool) -> dict[str, np.ndarray]:
+    scene = bpy.context.scene
+    size = spec.texture
+    src, n = source_material()
+    high.data.materials.clear()
+    high.data.materials.append(src)
+    tex = bake_target(low, size)
+    span = spec.height
+    common = dict(use_selected_to_active=True, cage_extrusion=0.015 * span, max_ray_distance=0.05 * span,
+                  margin=max(8, size // 64), use_clear=True)
+    results = {}
+
+    def bake(key, kind, colorspace, attribute=None, samples=1):
+        image = bpy.data.images.new(f"{stem}_{key}", size, size, alpha=False, float_buffer=False)
+        image.colorspace_settings.name = colorspace
+        tex.image = image
+        nt = src.node_tree
+        for link in list(n["out"].inputs["Surface"].links):
+            nt.links.remove(link)
+        if attribute:
+            n["attr"].attribute_name = attribute
+            nt.links.new(n["emit"].outputs["Emission"], n["out"].inputs["Surface"])
+        else:
+            nt.links.new(n["bsdf"].outputs["BSDF"], n["out"].inputs["Surface"])
+        scene.cycles.samples = samples
+        activate(low, high)
+        if kind == "NORMAL":
+            bpy.ops.object.bake(type="NORMAL", normal_space="TANGENT", **common)
+        else:
+            bpy.ops.object.bake(type=kind, **common)
+        px = np.empty(size * size * 4, dtype=np.float32)
+        image.pixels.foreach_get(px)
+        results[key] = px.reshape(size, size, 4)[::-1].copy()
+        print(progress_line(0, 0, f"{spec.name} {key}"), flush=True)
+
+    bake("color", "EMIT", "sRGB", "Col")
+    bake("gloss", "EMIT", "Non-Color", "Gloss")
+    bake("metal", "EMIT", "Non-Color", "Metal")
+    if outfit:
+        bake("outfit", "EMIT", "Non-Color", "Outfit")
+    bake("normal", "NORMAL", "Non-Color")
+    scene.world.light_settings.distance = 0.22 * span
+    bake("ao", "AO", "Non-Color", samples=96)
+    return results
+
+
+def save_png(path: Path, rgb: np.ndarray, alpha: np.ndarray | None = None) -> None:
+    data = np.clip(rgb, 0, 1)
+    if alpha is not None:
+        data = np.concatenate([data, np.clip(alpha, 0, 1)[..., None]], axis=2)
+    Image.fromarray((data * 255 + 0.5).astype(np.uint8), "RGBA" if alpha is not None else "RGB").save(path)
+
+
+def linear_to_srgb(c):
+    c = np.clip(c, 0, 1)
+    return np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(c, 1 / 2.4) - 0.055)
+
+
+def write_maps(maps, folder: Path, name: str, outfits: dict[str, str] | None) -> dict[str, str]:
+    ao = maps["ao"][..., 0]
+    color = maps["color"][..., :3]
+    # A little occlusion in the colour keeps creases readable under direct sun (URP AO only darkens ambient).
+    shade = (0.8 + 0.2 * ao)[..., None]
+    files = {}
+    if outfits:
+        lin = srgb_to_linear(color) * shade
+        mask = maps["outfit"][..., 0:1]
+        gray = srgb_to_linear(np.array([0xC8 / 255] * 3))
+        for key, hexcode in outfits.items():
+            tint = hex_color(hexcode) / gray
+            out = linear_to_srgb(lin * (1 - mask + mask * tint))
+            files[f"basecolor_{key}"] = f"T_{name}_{key}_basecolor.png"
+            save_png(folder / files[f"basecolor_{key}"], out)
+    else:
+        files["basecolor"] = f"T_{name}_basecolor.png"
+        save_png(folder / files["basecolor"], color * shade)
+    files["normal"] = f"T_{name}_normal.png"
+    save_png(folder / files["normal"], maps["normal"][..., :3])
+    zeros = np.zeros_like(ao)
+    files["metallicsmoothness"] = f"T_{name}_metallicsmoothness.png"
+    save_png(folder / files["metallicsmoothness"], np.stack([maps["metal"][..., 0], ao, zeros], axis=2), maps["gloss"][..., 0])
+    return files
+
+
+# ---------------------------------------------------------------- materials for export and review
+
+def preview_material(name, folder: Path, files: dict, base_key="basecolor"):
+    mat = bpy.data.materials.new(name)
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+
+    def image(key, colorspace):
+        img = bpy.data.images.load(str(folder / files[key]), check_existing=True)
+        img.colorspace_settings.name = colorspace
+        node = nt.nodes.new("ShaderNodeTexImage")
+        node.image = img
+        return node
+
+    base = image(base_key, "sRGB")
+    nt.links.new(base.outputs["Color"], bsdf.inputs["Base Color"])
+    normal = image("normal", "Non-Color")
+    nmap = nt.nodes.new("ShaderNodeNormalMap")
+    nt.links.new(normal.outputs["Color"], nmap.inputs["Color"])
+    nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+    ms = image("metallicsmoothness", "Non-Color")
+    sep = nt.nodes.new("ShaderNodeSeparateColor")
+    nt.links.new(ms.outputs["Color"], sep.inputs["Color"])
+    nt.links.new(sep.outputs["Red"], bsdf.inputs["Metallic"])
+    inv = nt.nodes.new("ShaderNodeMath")
+    inv.operation = "SUBTRACT"
+    inv.inputs[0].default_value = 1.0
+    nt.links.new(ms.outputs["Alpha"], inv.inputs[1])
+    nt.links.new(inv.outputs[0], bsdf.inputs["Roughness"])
+    return mat
+
+
+def flat_material(name, color_hex, roughness=0.15, emission=None, strength=0.0):
+    mat = bpy.data.materials.new(name)
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    bsdf.inputs["Base Color"].default_value = (*hex_color(color_hex), 1)
+    bsdf.inputs["Roughness"].default_value = roughness
+    if emission:
+        bsdf.inputs["Emission Color"].default_value = (*hex_color(emission), 1)
+        bsdf.inputs["Emission Strength"].default_value = strength
+    return mat
+
+
+def slot_materials(spec: Spec, folder: Path, files: dict, name: str, base_key="basecolor"):
+    body = preview_material("Body", folder, files, base_key)
+    if spec.template == "floater":
+        eye = flat_material("Eye", "#ffe3a0", 0.4, "#ffd580", 6.0)
+    else:
+        eye = flat_material("Eye", "#1d1716", 0.12)
+    glow = flat_material("Glow", "#f2f7a8", 0.4, "#e9ff7a", 5.0)
+    return {"Body": body, "Eye": eye, "Glow": glow}
+
+
+def assign_slots(obj, slot_of_face: np.ndarray, mats: dict, used: list[str]) -> None:
+    obj.data.materials.clear()
+    for slot in used:
+        obj.data.materials.append(mats[slot])
+    obj.data.polygons.foreach_set("material_index", slot_of_face.astype(np.int32))
+
+
+# ---------------------------------------------------------------- building one piece
+
+def build_piece(spec: Spec, out: Path, seed: int) -> dict:
+    reset()
+    name = "player" if spec.name == "player" else f"creature_{spec.name}"
+    folder = out / spec.name
+    folder.mkdir(parents=True, exist_ok=True)
+
+    high, _ = high_mesh(spec, seed)
+    eyes, glints = eye_parts(spec)
+    glint_attrs(glints)
+    blobs = [(ellipsoid_mesh(f"blob{i}", b.c, np.eye(3), b.radii, 20, 10), b) for i, b in enumerate(spec.blobs)]
+
+    low = duplicate(high, f"{spec.name}_low")
+    decimate_to(low, spec.faces)
+    high_glints = [duplicate(g, g.name + "_hi") for g, _ in glints]
+    if high_glints:
+        high = join([high, *high_glints], high.name)
+    if glints:
+        low = join([low, *[g for g, _ in glints]], low.name)
+    unwrap(low)
+
+    outfit = spec.name == "player"
+    maps = bake_maps(spec, high, low, folder, name, outfit)
+    files = write_maps(maps, folder, name, PLAYER_OUTFITS if outfit else None)
+    base_key = "basecolor_a" if outfit else "basecolor"
+    mats = slot_materials(spec, folder, files, name, base_key)
+
+    # Body faces first, then eyes and glowing blobs, each in its own slot.
+    body_faces = len(low.data.polygons)
+    parts = [low] + [e for e, _ in eyes] + [b for b, _ in blobs]
+    slots = [0] * 1 + [1] * len(eyes) + [2] * len(blobs)
+    counts = [len(p.data.polygons) for p in parts]
+    bones = [""] + [e.bone for _, e in eyes] + [b.bone for _, b in blobs]
+    used = ["Body", "Eye"] + (["Glow"] if blobs else [])
+    face_slots = np.concatenate([np.full(c, s) for c, s in zip(counts, slots)])
+    # Remember which vertices belong to which part (the player needs this for skinning).
+    part_vertex = np.concatenate([np.full(len(p.data.vertices), i) for i, p in enumerate(parts)])
+    final = join(parts, f"SM_{name}_LOD0" if spec.name != "player" else f"SK_{name}_LOD0")
+    assign_slots(final, face_slots, mats, used)
+
+    for attr in list(final.data.color_attributes):
+        final.data.color_attributes.remove(attr)
+    if spec.name != "player":
+        # Pivot at the bottom centre. The player's soles already sit on z = 0 and its bones assume so.
+        lift = verts_of(final)[:, 2].min()
+        final.data.transform(Matrix.Translation((0, 0, -lift)))
+
+    lod1 = duplicate(final, final.name.replace("LOD0", "LOD1"))
+    body_ratio = 0.45
+    mod = lod1.modifiers.new("decimate", "DECIMATE")
+    mod.ratio = body_ratio
+    apply_modifier(lod1, mod)
+
+    result = {"name": name, "template": spec.template, "note": spec.note, "heightTarget": spec.height,
+              "lod0Triangles": triangles(final), "lod1Triangles": triangles(lod1), "bodyFaces": body_faces,
+              "texture": spec.texture, "slots": used, "files": files}
+    bpy.data.objects.remove(high, do_unlink=True)
+
+    if spec.name == "player":
+        rig = build_rig()
+        for obj in (final, lod1):
+            skin(spec, obj, rig, part_vertex if obj is final else None, bones)
+        animate(rig)
+        objects = [rig, final, lod1]
+        result["animations"] = [a.name for a in bpy.data.actions]
+        result["outfits"] = PLAYER_OUTFITS
+        stem = f"SK_{name}"
+    else:
+        objects = [final, lod1]
+        stem = f"SM_{name}"
+
+    lod1.hide_render = True
+    if spec.name == "player":
+        rest_pose(objects[0])
+    result.update(export(objects, folder, stem, rigged=spec.name == "player"))
+    result["files"]["fbx"] = f"{stem}.fbx"
+    result["files"]["glb"] = f"{stem}.glb"
+    result["files"]["preview"] = "preview.png"
+    render_piece(spec, [final], folder / "preview.png", rig=objects[0] if spec.name == "player" else None)
+    if spec.name == "player":
+        render_poses(objects[0], final, folder / "poses.png")
+        result["files"]["poses"] = "poses.png"
+    bpy.ops.wm.save_as_mainfile(filepath=str(folder / "piece.blend"), copy=True)
+    with open(folder / "piece.json", "w") as handle:
+        json.dump(result, handle, indent=1)
+    return result
+
+
+# ---------------------------------------------------------------- player rig and animation
+
+def build_rig():
+    arm = bpy.data.armatures.new("Rig")
+    rig = bpy.data.objects.new("Rig", arm)
+    bpy.context.scene.collection.objects.link(rig)
+    activate(rig)
+    bpy.ops.object.mode_set(mode="EDIT")
+    for name, (head, tail, parent) in PLAYER_BONES.items():
+        bone = arm.edit_bones.new(name)
+        bone.head = head
+        bone.tail = tail
+        bone.roll = 0.0
+        if parent:
+            bone.parent = arm.edit_bones[parent]
+            bone.use_connect = False
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return rig
+
+
+def skin(spec: Spec, obj, rig, part_vertex, part_bones) -> None:
+    """Weights from the SDF parts: each bone's parts compete by distance, blended over about a centimetre."""
+    p = verts_of(obj)
+    bones = list(PLAYER_BONES)
+    union = [prim for prim in spec.prims if prim.op == "union"]
+    dist = np.full((len(p), len(bones)), 9.0)
+    for prim in union:
+        j = bones.index(prim.bone)
+        dist[:, j] = np.minimum(dist[:, j], prim.sdf(p))
+    w = np.exp(-(dist - dist.min(axis=1, keepdims=True)) / 0.011)
+    if part_vertex is not None:
+        # Eyes (and anything else that is not the body) follow their own bone rigidly.
+        for i, bone in enumerate(part_bones):
+            if i and bone:
+                rows = part_vertex == i
+                w[rows] = 0
+                w[rows, bones.index(bone)] = 1
+    order = np.argsort(-w, axis=1)[:, :4]
+    top = np.take_along_axis(w, order, axis=1)
+    top /= top.sum(axis=1, keepdims=True)
+    groups = {name: obj.vertex_groups.new(name=name) for name in bones}
+    for vi in range(len(p)):
+        for k in range(4):
+            if top[vi, k] > 0.01:
+                groups[bones[order[vi, k]]].add([vi], float(top[vi, k]), "REPLACE")
+    obj.parent = rig
+    mod = obj.modifiers.new("Rig", "ARMATURE")
+    mod.object = rig
+
+
+def frame_rot(a0, b0, a1, b1) -> Matrix:
+    """Rotation taking the frame (a0, b0) to (a1, b1); b is made orthogonal to a."""
+    def frame(a, b):
+        a = Vector(a).normalized()
+        b = Vector(b)
+        b = (b - a * a.dot(b)).normalized()
+        return Matrix((a, b, a.cross(b))).transposed()
+    return frame(a1, b1) @ frame(a0, b0).transposed()
+
+
+def euler(x=0.0, y=0.0, z=0.0) -> Matrix:
+    from mathutils import Euler
+    return Euler((math.radians(x), math.radians(y), math.radians(z)), "XYZ").to_matrix()
+
+
+def rest_dir(name) -> Vector:
+    head, tail, _ = PLAYER_BONES[name]
+    return (Vector(tail) - Vector(head)).normalized()
+
+
+ARM_ANCHOR = "Chest"
+LEG_ANCHOR = "Hips"
+
+
+def pose_rotations(rig, pose: dict) -> dict[str, Quaternion]:
+    """pose: bone -> ('rot', Matrix) relative to parent, or ('aim', dir, secondary) in the anchor's frame."""
+    absolute: dict[str, Matrix] = {}
+    local: dict[str, Quaternion] = {}
+    for name, (_, _, parent) in PLAYER_BONES.items():
+        parent_abs = absolute[parent] if parent else Matrix.Identity(3)
+        spec = pose.get(name)
+        if spec is None:
+            q_abs = parent_abs
+        elif spec[0] == "rot":
+            q_abs = parent_abs @ spec[1]
+        else:
+            anchor = ARM_ANCHOR if ("Arm" in name or "Hand" in name) else LEG_ANCHOR
+            secondary_rest = Vector((0, -1, 0)) if "Foot" not in name and "Toes" not in name else Vector((0, 0, 1))
+            q_abs = absolute[anchor] @ frame_rot(rest_dir(name), secondary_rest, spec[1], spec[2])
+        absolute[name] = q_abs
+        rest = rig.data.bones[name].matrix_local.to_3x3()
+        local[name] = (rest.inverted() @ parent_abs.inverted() @ q_abs @ rest).to_quaternion()
+    return local
+
+
+def rx(v, deg):
+    a = math.radians(deg)
+    x, y, z = v
+    return (x, y * math.cos(a) - z * math.sin(a), y * math.sin(a) + z * math.cos(a))
+
+
+def leg_pose(pose, side, thigh, knee, foot_pitch=0.0, spread=0.0):
+    """thigh: degrees forward from vertical; knee: degrees of bend."""
+    s = 1 if side == "Left" else -1
+    down = (s * spread, 0.0, -1.0)
+    up_dir = rx(down, -thigh)
+    low_dir = rx(down, -(thigh - knee))
+    foot = rx((0.0, -0.86, -0.51), -foot_pitch)
+    pose[f"{side}UpperLeg"] = ("aim", Vector(up_dir), Vector((0, -1, 0)))
+    pose[f"{side}LowerLeg"] = ("aim", Vector(low_dir), Vector((0, -1, 0)))
+    pose[f"{side}Foot"] = ("aim", Vector(foot), Vector((0, 0, 1)))
+
+
+def arm_pose(pose, side, swing, elbow, out=0.17, hand_dir=None, handle=(0, -1, 0)):
+    """swing: degrees forward from hanging; elbow: extra bend of the forearm forward."""
+    s = 1 if side == "Left" else -1
+    hang = (s * out, 0.0, -1.0)
+    up_dir = rx(hang, -swing)
+    low_dir = rx((s * out * 0.5, 0.0, -1.0), -(swing + elbow))
+    pose[f"{side}UpperArm"] = ("aim", Vector(up_dir), Vector(handle))
+    pose[f"{side}LowerArm"] = ("aim", Vector(low_dir), Vector(handle))
+    pose[f"{side}Hand"] = ("aim", Vector(hand_dir or low_dir), Vector(handle))
+
+
+def base_pose(crouch=0.0):
+    pose = {}
+    if crouch:
+        pose["Hips"] = ("rot", euler(x=8 * crouch))
+        pose["Spine"] = ("rot", euler(x=12 * crouch))
+    for side in ("Left", "Right"):
+        leg_pose(pose, side, 58 * crouch, 100 * crouch, 8 * crouch, spread=0.06)
+        arm_pose(pose, side, 8 + 30 * crouch, 18 + 30 * crouch, out=0.12)
+    return pose
+
+
+def cycle_pose(t, *, stride, knee, arm, elbow, bob, lean, crouch=0.0, drop=0.0):
+    pose = base_pose(crouch)
+    c = math.cos(2 * math.pi * t)
+    pose["Hips"] = ("rot", euler(x=8 * crouch, z=-5 * c))
+    pose["Spine"] = ("rot", euler(x=lean + 12 * crouch))
+    pose["Chest"] = ("rot", euler(z=7 * c))
+    pose["Neck"] = ("rot", euler(x=-lean * 0.5, z=-3 * c))
+    for side, phase in (("Left", 0.0), ("Right", 0.5)):
+        a = 2 * math.pi * (t + phase)
+        thigh = stride * math.cos(a) + 58 * crouch
+        lift = max(0.0, -math.sin(a)) ** 1.3
+        bend = 8 + knee * lift + 100 * crouch
+        relative = (thigh - 58 * crouch) - (bend - 100 * crouch)
+        leg_pose(pose, side, thigh, bend, foot_pitch=0.35 * relative + 8 * crouch - 10 * lift, spread=0.04)
+        arm_pose(pose, side, arm * math.cos(a + math.pi) + 10 + 20 * crouch, elbow)
+    height = -bob * math.cos(4 * math.pi * t) - drop
+    return pose, height
+
+
+def key_pose(rig, frame, pose, height=0.0):
+    rotations = pose_rotations(rig, pose)
+    hips = rig.pose.bones["Hips"]
+    rest = rig.data.bones["Hips"].matrix_local.to_3x3()
+    hips.location = rest.inverted() @ Vector((0, 0, height))
+    hips.keyframe_insert("location", frame=frame)
+    for name, q in rotations.items():
+        pb = rig.pose.bones[name]
+        previous = pb.rotation_quaternion.copy()
+        if previous.dot(q) < 0:
+            q = -q
+        pb.rotation_quaternion = q
+        pb.keyframe_insert("rotation_quaternion", frame=frame)
+
+
+def crouch_drop(crouch: float) -> float:
+    """How far the hips sink so the feet stay on the ground in the crouched leg pose."""
+    thigh, knee = 0.43, 0.395
+    a = math.radians(58 * crouch)
+    b = math.radians(58 * crouch - 100 * crouch)
+    return thigh + knee - (thigh * math.cos(a) + knee * math.cos(b))
+
+
+def swing_pose(stage: str):
+    pose = base_pose()
+    if stage == "rest":
+        return pose
+    if stage == "windup":
+        pose["Spine"] = ("rot", euler(x=-6, z=-10))
+        pose["Chest"] = ("rot", euler(x=-6, z=-10))
+        pose["RightUpperArm"] = ("aim", Vector((-0.5, 0.12, 0.86)), Vector((0, 1, 0)))
+        pose["RightLowerArm"] = ("aim", Vector((-0.1, 0.8, 0.45)), Vector((0, -0.3, 0.95)))
+        pose["RightHand"] = ("aim", Vector((-0.1, 0.8, 0.45)), Vector((0, -0.3, 0.95)))
+        arm_pose(pose, "Left", 35, 40)
+    elif stage == "strike":
+        pose["Spine"] = ("rot", euler(x=14, z=10))
+        pose["Chest"] = ("rot", euler(x=8, z=8))
+        pose["RightUpperArm"] = ("aim", Vector((-0.12, -0.92, -0.3)), Vector((0, -0.2, -1)))
+        pose["RightLowerArm"] = ("aim", Vector((-0.05, -0.99, -0.1)), Vector((0, -0.1, -1)))
+        pose["RightHand"] = ("aim", Vector((-0.05, -0.99, -0.1)), Vector((0, -0.1, -1)))
+        arm_pose(pose, "Left", -15, 25)
+    return pose
+
+
+def rest_pose(rig) -> None:
+    """The FBX default pose must be the T-pose: Unity builds the Humanoid avatar from it."""
+    rig.animation_data.action = None
+    for pb in rig.pose.bones:
+        pb.rotation_quaternion = Quaternion()
+        pb.location = Vector()
+    bpy.context.view_layer.update()
+
+
+def new_action(rig, name):
+    action = bpy.data.actions.new(name)
+    action.use_fake_user = True
+    rig.animation_data_create()
+    rig.animation_data.action = action
+    for pb in rig.pose.bones:
+        pb.rotation_mode = "QUATERNION"
+        pb.rotation_quaternion = Quaternion()
+        pb.location = Vector()
+    return action
+
+
+def animate(rig) -> None:
+    activate(rig)
+    # Idle: breathing.
+    new_action(rig, "Idle")
+    for f in range(0, 61, 10):
+        t = f / 60
+        pose = base_pose()
+        pose["Chest"] = ("rot", euler(x=-1.5 * math.sin(2 * math.pi * t)))
+        pose["Head"] = ("rot", euler(x=1.0 * math.sin(2 * math.pi * t)))
+        key_pose(rig, f, pose, 0.004 * math.sin(2 * math.pi * t))
+    clips = (("Walk", 20, dict(stride=32, knee=55, arm=28, elbow=35, bob=0.018, lean=6)),
+             ("Run", 18, dict(stride=48, knee=100, arm=45, elbow=85, bob=0.035, lean=14)),
+             ("CrouchWalk", 28, dict(stride=20, knee=30, arm=12, elbow=30, bob=0.01, lean=14, crouch=1.0,
+                                     drop=crouch_drop(1.0))))
+    for name, frames, args in clips:
+        new_action(rig, name)
+        for f in range(frames + 1):
+            pose, height = cycle_pose(f / frames, **args)
+            key_pose(rig, f, pose, height)
+    new_action(rig, "CrouchIdle")
+    for f in range(0, 61, 15):
+        t = f / 60
+        pose = base_pose(1.0)
+        pose["Chest"] = ("rot", euler(x=-1.5 * math.sin(2 * math.pi * t)))
+        key_pose(rig, f, pose, -crouch_drop(1.0) + 0.004 * math.sin(2 * math.pi * t))
+    new_action(rig, "Swing")
+    for f, stage in ((0, "rest"), (3, "windup"), (5, "windup"), (8, "strike"), (12, "rest")):
+        key_pose(rig, f, swing_pose(stage))
+    # Unity takes the model's default pose from the first take in the FBX (actions export in name order), and builds
+    # the Humanoid avatar from that pose. A T-pose take whose name sorts first keeps the default pose a T-pose.
+    new_action(rig, "0_TPose")
+    for f in (0, 1):
+        key_pose(rig, f, {})
+    rig.animation_data.action = bpy.data.actions["Idle"]
+
+
+# ---------------------------------------------------------------- export and review
+
+def unity_bounds(objects) -> dict:
+    pts = np.concatenate([np.array([o.matrix_world @ Vector(c) for c in o.bound_box]) for o in objects if o.type == "MESH"])
+    mn, mx = pts.min(axis=0), pts.max(axis=0)
+    # Unity (x, y, z) = Blender (-x, z, -y) for this export.
+    return {"min": [float(-mx[0]), float(mn[2]), float(-mx[1])], "max": [float(-mn[0]), float(mx[2]), float(-mn[1])]}
+
+
+def export(objects, folder: Path, stem: str, rigged: bool) -> dict:
+    activate(objects[0], *objects[1:])
+    bounds = unity_bounds(objects)
+    if rigged:
+        bpy.ops.export_scene.fbx(filepath=str(folder / f"{stem}.fbx"), use_selection=True,
+                                 object_types={"ARMATURE", "MESH"}, add_leaf_bones=False, axis_forward="-Z", axis_up="Y",
+                                 apply_unit_scale=True, apply_scale_options="FBX_SCALE_ALL", bake_space_transform=False,
+                                 mesh_smooth_type="FACE", use_tspace=True, use_armature_deform_only=True,
+                                 bake_anim=True, bake_anim_use_all_actions=True, bake_anim_use_nla_strips=False,
+                                 bake_anim_force_startend_keying=True, bake_anim_simplify_factor=0.0,
+                                 primary_bone_axis="Y", secondary_bone_axis="X")
+    else:
+        # With bake_space_transform the mesh data would face -Z in Unity (checked with the eye positions); a half turn
+        # about Blender Z makes it face +Z. The turn is undone after writing so the review renders stay as modelled.
+        turn = Matrix.Rotation(math.pi, 4, "Z")
+        for obj in objects:
+            obj.data.transform(turn)
+        bpy.ops.export_scene.fbx(filepath=str(folder / f"{stem}.fbx"), use_selection=True, object_types={"MESH"},
+                                 add_leaf_bones=False, axis_forward="-Z", axis_up="Y", apply_unit_scale=True,
+                                 apply_scale_options="FBX_SCALE_UNITS", bake_space_transform=True,
+                                 mesh_smooth_type="FACE", use_tspace=True, bake_anim=False)
+        for obj in objects:
+            obj.data.transform(turn.inverted())
+    bpy.ops.export_scene.gltf(filepath=str(folder / f"{stem}.glb"), export_format="GLB", use_selection=True,
+                              export_yup=True, export_animations=rigged)
+    return {"boundsUnity": bounds}
+
+
+def studio(scene, transparent=False) -> None:
+    scene.render.engine = "CYCLES"
+    scene.cycles.samples = 48
+    scene.cycles.use_denoising = True
+    scene.render.film_transparent = transparent
+    scene.view_settings.view_transform = "AgX"
+    world = scene.world
+    bg = world.node_tree.nodes.get("Background")
+    bg.inputs["Color"].default_value = (0.62, 0.68, 0.76, 1)
+    bg.inputs["Strength"].default_value = 0.9
+    if "Key" not in bpy.data.objects:
+        sun = bpy.data.lights.new("Key", "SUN")
+        sun.energy = 3.2
+        sun.angle = math.radians(6)
+        key = bpy.data.objects.new("Key", sun)
+        key.rotation_euler = (math.radians(50), 0, math.radians(-35))
+        bpy.context.scene.collection.objects.link(key)
+
+
+def camera(scene, target, distance, yaw, pitch, lens=50.0):
+    cam_data = bpy.data.cameras.new("Cam")
+    cam_data.lens = lens
+    cam = bpy.data.objects.new("Cam", cam_data)
+    scene.collection.objects.link(cam)
+    yaw_r, pitch_r = math.radians(yaw), math.radians(pitch)
+    offset = Vector((math.sin(yaw_r) * math.cos(pitch_r), -math.cos(yaw_r) * math.cos(pitch_r), math.sin(pitch_r)))
+    cam.location = Vector(target) + offset * distance
+    cam.rotation_euler = (Vector(target) - cam.location).to_track_quat("-Z", "Y").to_euler()
+    scene.camera = cam
+    return cam
+
+
+def render(scene, path: Path, width=512, height=512) -> None:
+    scene.render.resolution_x = width
+    scene.render.resolution_y = height
+    scene.render.resolution_percentage = 100
+    scene.render.filepath = str(path)
+    bpy.ops.render.render(write_still=True)
+
+
+def render_piece(spec: Spec, objects, path: Path, rig=None) -> None:
+    scene = bpy.context.scene
+    studio(scene)
+    h = spec.height
+    target = (0, 0, h * 0.5)
+    shots = []
+    for i, (yaw, pitch) in enumerate(((-35, 12), (90, 5), (180 + 35, 15), (0, 4))):
+        cam = camera(scene, target, h * 2.6 + 0.3, yaw, pitch, 50)
+        shot = path.with_name(f"_view{i}.png")
+        render(scene, shot, 512, 512)
+        shots.append(shot)
+        bpy.data.objects.remove(cam, do_unlink=True)
+    # Black silhouette from the front three-quarter view.
+    black = flat_material("Silhouette", "#000000", 1.0)
+    saved = {obj.name: list(obj.data.materials) for obj in objects}
+    for obj in objects:
+        for i in range(len(obj.data.materials)):
+            obj.data.materials[i] = black
+    scene.world.node_tree.nodes["Background"].inputs["Color"].default_value = (1, 1, 1, 1)
+    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = 1.0
+    bpy.data.objects["Key"].hide_render = True
+    cam = camera(scene, target, h * 2.6 + 0.3, -35, 12, 50)
+    shot = path.with_name("_view_sil.png")
+    render(scene, shot, 512, 512)
+    shots.append(shot)
+    bpy.data.objects.remove(cam, do_unlink=True)
+    bpy.data.objects["Key"].hide_render = False
+    for obj in objects:
+        for i, m in enumerate(saved[obj.name]):
+            obj.data.materials[i] = m
+    sheet = Image.new("RGB", (512 * len(shots), 512), (40, 40, 40))
+    for i, shot in enumerate(shots):
+        sheet.paste(Image.open(shot).convert("RGB"), (512 * i, 0))
+        shot.unlink()
+    sheet.save(path)
+
+
+def render_poses(rig, body, path: Path) -> None:
+    scene = bpy.context.scene
+    studio(scene)
+    shots = []
+    for action, frame in (("Idle", 0), ("Walk", 5), ("Run", 4), ("Swing", 4), ("Swing", 8), ("CrouchWalk", 7)):
+        rig.animation_data.action = bpy.data.actions[action]
+        scene.frame_set(frame)
+        cam = camera(scene, (0, 0, 0.85), 4.2, -60, 8, 50)
+        shot = path.with_name(f"_pose_{action}_{frame}.png")
+        render(scene, shot, 384, 512)
+        shots.append(shot)
+        bpy.data.objects.remove(cam, do_unlink=True)
+    rig.animation_data.action = bpy.data.actions["Idle"]
+    scene.frame_set(0)
+    sheet = Image.new("RGB", (384 * len(shots), 512))
+    for i, shot in enumerate(shots):
+        sheet.paste(Image.open(shot).convert("RGB"), (384 * i, 0))
+        shot.unlink()
+    sheet.save(path)
+
+
+def lineup(out: Path, results: dict) -> Path:
+    """Every built piece side by side at true scale, in colour and as silhouettes."""
+    reset()
+    scene = bpy.context.scene
+    studio(scene)
+    x = 0.0
+    placed = []
+    for name, info in results.items():
+        stem = info["name"]
+        with bpy.data.libraries.load(str(out / name / "piece.blend")) as (src, dst):
+            dst.objects = [n for n in src.objects if n.endswith("LOD0") or n == "Rig"]
+        objs = [o for o in dst.objects if o is not None]
+        for o in objs:
+            scene.collection.objects.link(o)
+        meshes = [o for o in objs if o.type == "MESH"]
+        bpy.context.view_layer.update()
+        pts = np.concatenate([np.array([o.matrix_world @ Vector(c) for c in o.bound_box]) for o in meshes])
+        width = pts[:, 0].max() - pts[:, 0].min()
+        x += width / 2 + 0.12
+        shift = x - (pts[:, 0].max() + pts[:, 0].min()) / 2
+        for o in objs:
+            if o.parent is None:
+                o.location.x += shift
+        x += width / 2 + 0.12
+        placed += meshes
+    lens = 50.0
+    half_fov = math.atan(18.0 / lens)
+    cam = camera(scene, (x / 2, 0, 0.8), (x / 2) / math.tan(half_fov) * 1.08, 0, 4, lens)
+    path = out / "lineup.png"
+    render(scene, path, 1800, 600)
+    black = flat_material("Silhouette", "#000000", 1.0)
+    for o in placed:
+        for i in range(len(o.data.materials)):
+            o.data.materials[i] = black
+    scene.world.node_tree.nodes["Background"].inputs["Color"].default_value = (1, 1, 1, 1)
+    bpy.data.objects["Key"].hide_render = True
+    render(scene, out / "lineup_silhouette.png", 1800, 600)
+    return path
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--pieces", required=True)
+    parser.add_argument("--seed", type=int, default=2210)
+    args = parser.parse_args(argv)
+    args.output.mkdir(parents=True, exist_ok=True)
+    names = [n for n in args.pieces.split(",") if n]
+    results = {}
+    for i, name in enumerate(names):
+        print(progress_line(i, len(names) + 1, name), flush=True)
+        results[name] = build_piece(PIECES[name](), args.output, args.seed + i)
+    print(progress_line(len(names), len(names) + 1, "lineup"), flush=True)
+    lineup(args.output, results)
+    report = {"pieces": results, "lineup": "lineup.png", "silhouettes": "lineup_silhouette.png",
+              "unityAxes": "Unity (x, y, z) = Blender (-x, z, -y); faces +Z; pivot at bottom centre"}
+    (args.output / "creatures.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    print(progress_line(len(names) + 1, len(names) + 1, "done"), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

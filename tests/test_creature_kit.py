@@ -1,0 +1,58 @@
+import numpy as np
+import pytest
+
+from local_assets_engine.presets import PresetError
+from local_assets_engine.recipes.creature_kit import PIECES, prepare
+from local_assets_engine.tools import creature_shapes as shapes
+
+
+def test_creature_pieces_reject_unknown_or_empty():
+    for pieces in ([], ["../outside"], "lumbo"):
+        with pytest.raises(PresetError):
+            prepare({"pieces": pieces}, {}, None)
+
+
+def test_creature_pieces_keep_kit_order_and_default_to_all():
+    params, _ = prepare({"pieces": ["player", "lumbo", "player"]}, {}, None)
+    assert params["pieces"] == ["lumbo", "player"]
+    assert prepare({}, {}, None)[0]["pieces"] == list(PIECES)
+    assert set(PIECES) == set(shapes.PIECES)
+
+
+@pytest.mark.parametrize("name", list(shapes.PIECES))
+def test_shapes_sit_on_the_ground_at_their_intended_height(name):
+    spec = shapes.PIECES[name]()
+    size = shapes.measure(spec)
+    assert abs(size["height"] - spec.height) < 0.12 * spec.height
+    assert size["bottom"] < 0.05
+    assert all(prim.mat in spec.mats for prim in spec.prims if prim.op == "union")
+    assert all(paint.mat in spec.mats for paint in spec.paints)
+
+
+@pytest.mark.parametrize("name", list(shapes.PIECES))
+def test_eyes_land_on_the_front_of_the_face(name):
+    spec = shapes.PIECES[name]()
+    assert len(spec.eyes) == 2
+    for eye in spec.eyes:
+        point, normal = shapes.raycast_front(spec, eye.x, eye.z)
+        assert abs(spec.sdf(point[None])[0]) < 1e-3
+        assert normal[1] < -0.3
+
+
+def test_player_parts_name_humanoid_bones():
+    spec = shapes.player()
+    bones = set(shapes.PLAYER_BONES)
+    assert {"Hips", "Spine", "Head", "LeftUpperArm", "RightHand", "LeftFoot"} <= bones
+    assert all(prim.bone in bones for prim in spec.prims if prim.op == "union")
+    for name, (_, _, parent) in shapes.PLAYER_BONES.items():
+        assert parent == "" or parent in bones
+
+
+def test_surface_colours_are_linear_and_bounded():
+    spec = shapes.lumbo()
+    points = np.array([[0.0, -0.3, 0.3], [0.0, 0.0, 0.67], [0.0, 0.35, 0.45]])
+    normals = shapes.sdf_normal(spec, points)
+    attrs = shapes.surface(spec, points, normals, 1)
+    assert attrs["color"].shape == (3, 3)
+    assert (attrs["color"] >= 0).all() and (attrs["color"] <= 1).all()
+    assert np.allclose(attrs["detail"].sum(axis=1), 1.0, atol=1e-6)

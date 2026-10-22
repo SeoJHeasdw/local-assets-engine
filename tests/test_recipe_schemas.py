@@ -80,6 +80,7 @@ def world(tmp_path_factory):
     stamp = {"id": "s1", "type": "stamp", "uploadId": upload}
     bases = {
         "market-kit": [{"pieces": ["lantern_paper", "player"]}],
+        "creature-kit": [{"pieces": ["lumbo", "player"]}],
         "image": [{"subject": "red potion"}],
         "text-to-3d": [{"subject": "wooden crate"}],
         "image-to-3d": [{"source": image}],

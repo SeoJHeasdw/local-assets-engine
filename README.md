@@ -26,6 +26,7 @@ npm run bench     # 단계별 소요 시간, 최대 메모리, 기기 스왑 최
 | `game-asset` | 완성된 품질본 → 삼각형 예산까지 줄이기·UV → 품질본에서 노멀·색·거칠기·금속성·AO 굽기 | 게임용 GLB·FBX와 PNG 맵, 품질본과 나란히 비교·검수판·화면 크기별 비교 |
 | `building-kit` | CC0 나무 스캔 → 트림 시트 한 장 → 게임 격자에 맞춘 바닥·벽·문·창·지붕·계단·난간·울타리 10종 | 부품별 FBX·GLB, 공용 PNG 맵, 조립한 집 렌더와 콘셉트 비교 |
 | `market-kit` | 공통 수공예 화풍 → 둥근 목재·황동·천·종이 모델과 재질 → 실제 모델로 아이콘 렌더 | 등불 5종·가판대·수레·소품·분리형 캐릭터 등 32종 FBX·GLB, 재질 역할·크기·내보내기 검사·검수판 |
+| `creature-kit` | maxmax 크리처 8종·플레이어 → SDF 점토 형상(부드러운 합집합) → 고해상 메시에서 색·노멀·AO 굽기 → 눈·발광 재질 칸 분리, 플레이어는 Humanoid 뼈대와 6개 클립 | `SM_creature_<id>`·`SK_player` FBX·GLB(LOD0·1), 1024²(플레이어 2048², 작업복 색 4장) 맵, 실루엣·실제 크기 검수판 |
 | `terrain-texture` | CC0 지면 스캔 → 실제 크기로 맞춤 → 조각 잇기로 새 주기 → (두 번째 스캔을 높이로 섞기) → 색·얼룩 정리 | 이음매 없는 Unity 지형 레이어 PNG(색·노멀·마스크)와 3×3 반복 미리보기 |
 | `scan-mesh` | CC0 스캔 모델 → 정렬·땅에 묻힐 바닥 자르기·크기·색 보정 | `game-asset`으로 구울 품질본 GLB, 여섯 방향 검수 |
 | `tree` | CC0 껍질·잎 스캔 → 잔가지 렌더로 잎 아틀라스 → 절차 줄기·가지 → LOD0·1·2 카드, 수관 노멀, 바람 정점색 → 빌보드·그루터기 | LOD FBX·빌보드 FBX·그루터기 FBX, 껍질·잎·빌보드 PNG, LOD 줄·바람 검수판 |
@@ -57,6 +58,10 @@ npm run bench     # 단계별 소요 시간, 최대 메모리, 기기 스왑 최
 ```
 
 ## 앱에서 하는 일
+
+maxmax 크리처 키트는 `run creature-kit --params '{}'`로 만든다(`pieces`로 일부만, 예: `["lumbo","player"]`).
+형상은 `tools/creature_shapes.py`의 명시적 SDF 모델이며 이미지 생성 모델을 쓰지 않는다. 결과는 `creatures/<id>/`이고
+`creatures/lineup.png`·`lineup_silhouette.png`에서 실제 크기와 검은 실루엣을 본다.
 
 Moonlight용 수공예 키트는 CLI에서 `run market-kit --params '{"seed":221022}'`로 만든다.
 `pieces`로 일부만 고를 수 있다(예: `["player","stall","lantern_paper"]`). 생성된 `market/market.json`에
