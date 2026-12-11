@@ -10,7 +10,7 @@ from typing import Any
 MIN_SAMPLES = 3
 IMAGE_FIELDS = ("imageModel", "imageModelConfig", "width", "height", "count", "removeBackground", "canvas", "pixelate")
 MESH_FIELDS = ("pipelineType", "meshModelConfig", "backgroundRemovalConfig", "textureSize", "targetFaces", "gameFaces", "gameTextureSize", "removeBackground")
-VIDEO_FIELDS = ("videoModel", "videoModelConfig", "width", "height", "frames", "steps", "guidance")
+VIDEO_FIELDS = ("videoModel", "videoModelConfig", "videoQuality", "width", "height", "frames", "steps", "guidance")
 
 
 def condition_key(job: dict[str, Any]) -> str | None:

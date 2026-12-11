@@ -13,6 +13,7 @@ PRESETS_PATH = CONFIG_DIR / "presets.json"
 ENGINES_DIR = ROOT / "engines"
 TRELLIS_DIR = ENGINES_DIR / "trellis-mac"
 VIDEO_DIR = ENGINES_DIR / "video"
+LTX_DIR = ENGINES_DIR / "ltx-2"
 RENDERER_DIR = ROOT / "electron-app" / "renderer"
 SHARED_DIR = ROOT / "electron-app" / "shared"
 MODEL_VIEWER_JS = ROOT / "node_modules" / "@google" / "model-viewer" / "dist" / "model-viewer.min.js"
@@ -57,6 +58,11 @@ def xatlas_library() -> Path:
 def video_python() -> Path:
     """The video model's own environment (scripts/setup_video.sh)."""
     return VIDEO_DIR / ".venv" / "bin" / "python"
+
+
+def ltx_python() -> Path:
+    """Lightricks' official LTX-2 code and its environment (scripts/setup_ltx.sh)."""
+    return LTX_DIR / ".venv" / "bin" / "python"
 
 
 def find_tool(name: str) -> Path | None:

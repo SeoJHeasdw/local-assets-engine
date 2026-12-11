@@ -14,11 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from .paths import (
-    MODEL_VIEWER_JS, child_env, engine_bin, find_tool, trellis_generate_script, trellis_python, video_python,
-    xatlas_library,
+    MODEL_VIEWER_JS, child_env, engine_bin, find_tool, ltx_python, trellis_generate_script, trellis_python,
+    video_python, xatlas_library,
 )
 from .materials import missing as missing_materials
 from .presets import image_models, load_presets, video_models
+from .workers import ltx_runner
 from .workers.video_runner import missing_weight_files
 from .workers.model_cache import json_file, valid_safetensors, weight_files_missing
 
@@ -27,6 +28,7 @@ DINOV3_REPO = "facebook/dinov3-vitl16-pretrain-lvd1689m"
 TRELLIS_METAL_MODULES = ("mtldiffrast", "mtlbvh", "cumesh", "flex_gemm", "o_voxel")
 QUALITY_MODULES = ("point_cloud_utils", "skimage", "xatlas", "scipy", "trimesh")
 VIDEO_MODULES = ("torch", "diffusers", "transformers", "accelerate", "ftfy", "imageio_ffmpeg")
+LTX_MODULES = ("torch", "ltx_core", "ltx_pipelines", "mps_sdpa", "imageio_ffmpeg", "av")
 # 받는 중인 HTTP 내려받기는 blobs/*.incomplete를 계속 고쳐 쓴다. 이보다 오래 멈춘 조각은 끊긴 흔적이다.
 DOWNLOAD_ACTIVE_S = 10 * 60
 DOWNLOADING = "받는 중(.incomplete)"
@@ -120,12 +122,11 @@ def snapshot_entrypoint_complete(repo: str, snapshot: Path) -> bool:
     return True
 
 
-def snapshot_missing(repo: str, revision: str, components: tuple[str, ...] | None = None) -> list[str]:
+def snapshot_missing(repo: str, revision: str) -> list[str]:
     """Files the pinned snapshot still lacks, judged by the files themselves. Works for partial
-    downloads that left no ``.incomplete`` file behind (xet transfers). ``components`` checks only the
-    parts a snapshot lends to another pipeline (a distilled transformer)."""
+    downloads that left no ``.incomplete`` file behind (xet transfers)."""
     snapshot = repo_folder(repo) / "snapshots" / revision
-    missing = missing_weight_files(snapshot, components) if components else missing_weight_files(snapshot)
+    missing = missing_weight_files(snapshot)
     return [DOWNLOADING, *missing] if missing and downloading(repo) else missing
 
 
@@ -236,44 +237,55 @@ def build_report(*, deep: bool = True) -> dict[str, Any]:
         detail="" if xatlas_library().exists() else "휠로 펼칩니다(100만 면 손도끼 UV 1,014초 → 빌드 시 147초).",
         hint="scripts/setup_xatlas.sh (소스 약 340KB)")
     if video := presets.get("videoModel"):
-        ok, detail = _run_python(video_python(),
-                                "import importlib.util as u; "
-                                f"print(','.join(n for n in {VIDEO_MODULES!r} if not u.find_spec(n)) or 'ready')")
-        add("videoEngine", f"{video['label']} 실행 환경 (diffusers)", ok and detail == "ready",
-            detail=detail, hint="scripts/setup_video.sh")
+        def environment(model: dict[str, Any]) -> tuple[Path, tuple[str, ...], str, str]:
+            if model.get("runtime") == "ltx-2":
+                return ltx_python(), LTX_MODULES, "Lightricks LTX-2", "scripts/setup_ltx.sh"
+            return video_python(), VIDEO_MODULES, "diffusers", "scripts/setup_video.sh"
+
+        def environment_check(model: dict[str, Any]) -> tuple[bool, str]:
+            python, modules, _, _ = environment(model)
+            ok, detail = _run_python(python, "import importlib.util as u; "
+                                     f"print(','.join(n for n in {modules!r} if not u.find_spec(n)) or 'ready')")
+            return ok and detail == "ready", detail
+
         def weights_missing(model: dict[str, Any]) -> list[str]:
-            missing = snapshot_missing(model["repo"], model["revision"])
-            if source := model.get("transformer"):
-                missing += snapshot_missing(source["repo"], source["revision"], ("transformer",))
-            return missing
+            if model.get("runtime") == "ltx-2":
+                # 단일 safetensors 파일들이다. 고정 커밋 스냅샷에 있는 파일의 헤더·길이로 판단한다.
+                missing = ltx_runner.missing_files(model, hub_cache())
+                repos = (model["repo"], model["detailingLora"]["repo"])
+                return [DOWNLOADING, *missing] if missing and any(map(downloading, repos)) else missing
+            return snapshot_missing(model["repo"], model["revision"])
 
-        def weights_label(model: dict[str, Any]) -> str:
-            return f"{model['label']} 가중치 (@{(model.get('transformer') or model)['revision'][:8]}"
-
+        _, _, runtime, setup = environment(video)
+        ok, detail = environment_check(video)
+        add("videoEngine", f"{video['label']} 실행 환경 ({runtime})", ok, detail=detail, hint=setup)
         missing = weights_missing(video)
-        add("videoWeights", weights_label(video) + ")", not missing,
+        add("videoWeights", f"{video['label']} 가중치 (@{video['revision'][:8]})", not missing,
             detail=", ".join(missing[:2]) + (f" 외 {len(missing) - 2}개" if len(missing) > 2 else ""),
             hint="docs/SETUP.md의 영상 모델 내려받기 명령 (작업 안에서는 받지 않습니다)")
+        checked_environments = {environment(video)[0]}
+        checked_weights = {(video["repo"], video["revision"])}
         for model in video_models(presets)[1:]:
-            source = model.get("transformer")
-            if (model["repo"], model["revision"]) == (video["repo"], video["revision"]) \
-                    and source in (None, video.get("transformer")):
-                continue  # 기본 모델이 이미 확인한 가중치를 다른 설정으로 쓰는 선택지다
+            python, _, runtime, setup = environment(model)
+            if python not in checked_environments:
+                checked_environments.add(python)
+                ok, detail = environment_check(model)
+                add(f"videoEngine:{model['runtime']}", f"{model['label']} 실행 환경 ({runtime}, 선택)", ok,
+                    required=False, detail=detail, hint=setup)
+            if (model["repo"], model["revision"]) in checked_weights:
+                continue  # 이미 확인한 가중치를 다른 설정으로 쓰는 선택지다
+            checked_weights.add((model["repo"], model["revision"]))
             missing = weights_missing(model)
-            add(f"videoWeights:{model['id']}", weights_label(model) + ", 선택)", not missing,
-                required=False, detail=", ".join(missing[:2]), hint="docs/SETUP.md의 영상 모델 내려받기 명령")
-        # Readiness of libraries/files is distinct from the measured 36GB
-        # feasibility of the approved quality settings. Keep those settings.
-        high_resolution = video["width"] * video["height"] >= 1280 * 704
+            add(f"videoWeights:{model['id']}", f"{model['label']} 가중치 (@{model['revision'][:8]}, 선택)",
+                not missing, required=False, detail=", ".join(missing[:2]),
+                hint="docs/SETUP.md의 영상 모델 내려받기 명령")
+        # 준비물과 별개로, 기본 모델의 품질 단계를 이 기기 메모리에서 끝낼 수 있는지 실측 기준으로 알린다.
         memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-        if video.get("vaeTiling"):
-            # 타일 복원 기본값은 같은 기기에서 5초 720p를 최대 30.6GiB로 끝냈다(DECISIONS FastWan 절).
-            add("videoMemoryBudget", "영상 기본 품질의 메모리 여유", True, required=False,
-                detail=f"{video['vaeTiling']['tile']}px 타일·겹침 {video['vaeTiling']['overlap']}px 복원")
-        else:
-            add("videoMemoryBudget", "영상 기본 품질의 메모리 여유", not (high_resolution and memory <= 36 * 2**30),
-                required=False, detail="준비 상태와 실제 생성 안정성은 다릅니다.",
-                hint="현재 1280×704 fp32 VAE는 실측 48.2GB입니다. 같은 입력 비교 후 출력 설정을 선택하세요.")
+        measured = [(q["label"], q["peakGiB"]) for q in video.get("qualities") or [] if q.get("peakGiB")]
+        if need := video.get("minMemoryGB"):
+            add("videoMemoryBudget", "영상 기본 모델의 메모리 여유", memory >= need * 10**9 * 0.98, required=False,
+                detail=", ".join(f"{label} 실측 최대 {peak}GiB" for label, peak in measured),
+                hint=f"통합 메모리 {need}GB 이상이 필요합니다. 실측은 DECISIONS의 LTX 절에 있습니다.")
 
     if deep:
         ok, detail = _run_python(Path(sys.executable), "import torch; print(torch.backends.mps.is_available())")

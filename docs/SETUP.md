@@ -1,23 +1,23 @@
 # 직접 해야 하는 준비
 
 에이전트가 대신할 수 없는 로그인·승인·설치와, 모델 선택 참고 자료를
-모았다. 단계마다 끝나면 `npm run doctor`로 확인한다. 기준일은 2026-09-22이다.
+모았다. 단계마다 끝나면 `npm run doctor`로 확인한다.
 
 ## 지금 상태
 
+2026-12-11에 M5 Ultra 96GB로 옮겼다. `output/`만 옮겼고 엔진·가중치는 새 기기에 다시 준비한다. 아래는 새 기기 기준이다.
+
 | 항목 | 상태 |
 | --- | --- |
-| 엔진 Python 환경(bpy 5.2.2, mflux 0.19.1, BiRefNet 의존성), gltfpack, Electron | 설치됨 |
-| TRELLIS.2 Mac 엔진 `engines/trellis-mac` | 설치됨. Metal 텍스처 가속은 빠짐 (Xcode 없음) |
-| FLUX.2 klein 4B, Z-Image Turbo, TRELLIS.2, BiRefNet 가중치 | 내려받기 완료 (2026-09-16) |
-| CPU 표면·PBR 도구(scikit-image 0.26.0, point-cloud-utils 0.34.0, xatlas) | 설치됨 (2026-09-17). `scripts/setup_trellis.sh`에 포함 |
-| 품질본 UV용 xatlas 병합 수정 빌드 (`engines/xatlas`, 소스 340KB를 받아 dylib 2개 약 450KB) | 빌드함 (2026-10-19, Apple clang 21.0.0). `scripts/setup_trellis.sh`가 부르고 `scripts/setup_xatlas.sh`로 따로 실행할 수 있다. Command Line Tools의 `clang++`만 쓴다(Xcode 불필요). 없으면 휠로 펼쳐 느리다. 컴파일러를 갱신해도 다시 빌드하지 않는다(근거는 [DECISIONS](DECISIONS.md)) |
-| Hugging Face 로그인, DINOv3 승인 | 완료 (2026-09-16). `npm run doctor`에서 3D 생성 ✓ |
-| 영상 모델 Wan2.2 TI2V 5B (환경 `engines/video`, 가중치 34.2GB) | 설치됨 (2026-09-24). 가중치 sha256 확인. 문장 인코더·VAE는 기본 모델도 이것을 쓴다. 아래 5단계 |
-| 건축 키트 CC0 재질 (Poly Haven `raw_plank_wall` 4k·`rough_wood` 2k, 48MB) | 받음 (2026-10-16). 새 기기에서는 `.venv/bin/python -m local_assets_engine.materials fetch` |
-| 지형·바위 CC0 스캔 (`scanLibrary`: Poly Haven 질감 5종·바위 모델 3종, ambientCG `Grass004`, 약 260MB) | 받음 (2026-10-17). 같은 명령이 함께 받는다. `--scan <id>`로 하나만 받을 수 있다 |
-| 나무 CC0 스캔 (`scanLibrary`: Poly Haven 껍질 질감 3종 4k, 나무 모델의 잎·잔가지 텍스처 3종, 약 271MB) | 받음 (2026-10-17). 같은 명령이 함께 받는다 |
-| 3스텝 증류판 FastWan2.2-TI2V-5B 트랜스포머 (10.0GB) | 받음 (2026-09-24), sha256 확인 (2026-10-19). 기본 영상 모델(2026-10-19 사용자 승인), `npm run doctor`에서 영상 생성 ✓. 아래 6단계 |
+| 엔진 Python 환경(`uv sync --frozen`), 앱 의존성(`npm ci`) | 설치됨 (2026-12-11) |
+| Hugging Face 로그인, LTX-2.5·디테일 LoRA 게이트 동의 | 완료 (2026-12-11). DINOv3 승인은 계정에 남는다 |
+| 기본 영상 LTX-2.5 환경 `engines/ltx-2`와 가중치(약 72GB) | 설치됨 (2026-12-11). 아래 5단계 |
+| FLUX.2 klein 4B, BiRefNet 가중치 | 없음. 첫 2D 생성·배경 제거 때 자동으로 받는다 |
+| TRELLIS.2 Mac 엔진·가중치, CPU 표면·PBR 도구, xatlas 병합 수정 빌드 | 없음. `scripts/setup_trellis.sh`(xatlas 포함)와 3단계 |
+| 선택 영상 Wan2.2 TI2V 5B 환경 `engines/video`와 가중치(34.2GB) | 없음. 아래 6단계 |
+| 건축·지형·바위·나무 CC0 재질과 스캔(약 580MB) | 없음. `.venv/bin/python -m local_assets_engine.materials fetch` |
+| gltfpack | 없음. `npm i -g gltfpack` |
+| Xcode Metal 텍스처 가속 | 보류(선택). 2단계 |
 
 ## 0. 가중치 내려받기가 끊길 때
 
@@ -152,13 +152,45 @@ Qwen3-Image는 오픈웨이트가 없다(2026-09-16 조회에서 저장소 없�
 
 채택하면 [DECISIONS](DECISIONS.md)에 날짜·출처·비교 결과를 남긴다.
 
-## 5. 영상 모델 준비 (Wan2.2 TI2V 5B)
+## 5. 기본 영상 모델 준비 (LTX-2.5)
 
-라이선스는 Apache-2.0이고 로그인·접근 승인이 필요 없다(확인 기록은 [DECISIONS](DECISIONS.md)의 "최종 영상 경로").
-엔진은 작업 안에서 이 가중치를 내려받지 않는다. 34GB를 받는 동안 대기열이 막히지 않게 먼저 받아 둔다.
+Lightricks 공식 DFR 파이프라인으로 도는 22B 모델이다. 라이선스는 연 매출 1,000만 달러 미만 주체에 상업 이용까지
+무료라 개인 작업(유튜브 포함)에 쓰고, 회사 소속 작업에는 쓰지 않는다(근거는 [DECISIONS](DECISIONS.md)의 "LTX-2.5" 절).
+통합 메모리 64GB 이상이 필요하다(1080p 미리보기 실측 약 50GiB). 두 저장소 모두 Hugging Face에서 로그인한 뒤
+동의해야 받을 수 있다: [LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5),
+[디테일 LoRA](https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler).
+엔진은 작업 안에서 가중치를 내려받지 않는다.
+
+1. 실행 환경을 만든다. 공식 코드를 커밋에 고정해 `engines/ltx-2`에 받고 `.venv`(Python 3.13, torch 2.14, 약 1GB)를 만든다.
+
+   ```bash
+   scripts/setup_ltx.sh
+   ```
+
+2. 가중치를 받는다(합계 약 72GB). 트랜스포머 42.0GB, Gemma 4 문장 인코더 26.3GB, VAE·업스케일러 약 2.8GB와
+   디테일 LoRA다. 끊기면 같은 명령을 다시 실행하면 이어서 받는다.
+
+   ```bash
+   for i in $(seq 1 40); do HF_HUB_DISABLE_XET=1 .venv/bin/hf download Lightricks/LTX-2.5 \
+     --revision 69ecadd4932572caf956135d41cbcdbd697aa442 \
+     diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors \
+     text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors \
+     vae/ltx-2.5-video-vae-bf16.safetensors vae/ltx-2.5-audio-vae-bf16.safetensors \
+     latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors && break; sleep 15; done
+   HF_HUB_DISABLE_XET=1 .venv/bin/hf download Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler \
+     --revision 0d85601add8298d431507144d370c9aa00ac7863 ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors
+   ```
+
+3. `npm run doctor`의 "LTX-2.5 22B (DFR) 실행 환경 (Lightricks LTX-2)", "가중치 (@69ecadd4)", "영상 생성"이 ✓이면
+   된다. 스텝이 정해져 있어(8 + 3) `steps`·`guidance`·`negativePrompt`는 비워 둔다.
+
+## 6. 선택 영상 모델 (Wan2.2 TI2V 5B)
+
+LTX를 쓸 수 없는 작업(회사 소속 작업 등)에만 쓴다. 라이선스는 Apache-2.0이고 로그인·접근 승인이 필요 없다(확인 기록은
+[DECISIONS](DECISIONS.md)의 "최종 영상 경로"). 원본 50스텝이라 5초 720p 한 편에 M4 Max에서 약 2시간 걸렸다.
 
 1. 가중치를 받는다. 34.2GB이며, 끊겨도 이어받도록 HTTP 방식으로 받는다. 커밋은 `config/presets.json`의
-   `videoModel.revision`과 같다.
+   `videoModels`의 `revision`과 같다.
    ```bash
    for i in $(seq 1 40); do HF_HUB_DISABLE_XET=1 .venv/bin/hf download Wan-AI/Wan2.2-TI2V-5B-Diffusers \
      --revision b8fff7315c768468a5333511427288870b2e9635 && break; sleep 15; done
@@ -169,37 +201,5 @@ Qwen3-Image는 오픈웨이트가 없다(2026-09-16 조회에서 저장소 없�
    ```bash
    scripts/setup_video.sh
    ```
-3. `npm run doctor`에서 Wan2.2 실행 환경 항목이 ✓인지 본다. "영상 생성"은 기본 모델이 쓰는 6단계의 DiT까지 받아야 ✓가
-   된다. 가중치 항목이 ✗이면 빠진 파일 이름이 함께 나온다.
-4. 첫 측정. 6단계까지 마친 뒤 같은 설명·시드로 텍스트 모드와 컨셉 이미지→영상을 한 번씩 만든다. 기본 모델(FastWan)로
-   5초 한 편에 13~16분 걸린다. 앱의 환경 화면 → 측정 기록이나 `npm run bench`로
-   단계별 시간과 최대 메모리를 본다.
-   ```bash
-   .venv/bin/python -m local_assets_engine run text-to-video --params '{"subject":"a red fox in a snowy pine forest",
-     "motion":"the fox trots toward the camera","camera":{"shot":"close-up","angle":"low","move":"dolly-in"},"seed":42,"concept":false}'
-   .venv/bin/python -m local_assets_engine run text-to-video --params '{"subject":"a red fox in a snowy pine forest",
-     "motion":"the fox trots toward the camera","camera":{"shot":"close-up","angle":"low","move":"dolly-in"},"seed":42}'
-   ```
-   메모리가 모자라 끊기면 `"width":832,"height":480` 또는 `"frames":81`로 줄인 결과를 같은 시드로 만든다.
-   결과는 `output/jobs/<작업 ID>/video/`의 `video.mp4`, 보낸 문장·설정·스텝별 시간은 같은 폴더의 `result.json`이다.
-
-## 6. 기본 영상 모델 받기 (FastWan2.2-TI2V-5B, 3스텝 증류판)
-
-원본 50스텝은 1280×704·121프레임 한 편에 이 기기에서 약 2시간이 걸린다(추정, [DECISIONS](DECISIONS.md)의 FastWan 절).
-기본 모델은 같은 모델을 3스텝으로 증류한 판이고, 그 트랜스포머만 받는다. 라이선스는 Apache-2.0이고 게이트가 없다.
-text_encoder·vae는 원본과 sha256이 같아서 받지 않는다(5단계의 원본 캐시를 쓴다).
-
-```bash
-for i in $(seq 1 40); do HF_HUB_DISABLE_XET=1 .venv/bin/hf download FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers \
-  --revision 3e187042a324f6f5fb68fd22110a78725253de8f --include "transformer/*" && break; sleep 15; done
-```
-
-받은 파일의 sha256이 아래와 같은지 확인한다(HF 기록의 `lfs_sha256`과 같다). 10GB라 30초쯤 걸린다.
-
-```bash
-shasum -a 256 ~/.cache/huggingface/hub/models--FastVideo--FastWan2.2-TI2V-5B-FullAttn-Diffusers/snapshots/3e187042a324f6f5fb68fd22110a78725253de8f/transformer/diffusion_pytorch_model.safetensors
-# a1cf4acd5d0242ca0cad68e115064f4ac7e748686c9cf0da050ce87decc6b9bf
-```
-
-`npm run doctor`의 "FastWan2.2 TI2V 5B (3스텝) 가중치 (@3e187042)"와 "영상 생성"이 ✓이면 된다. 3스텝·CFG 없음으로
-고정이라 요청의 `steps`·`guidance`·`negativePrompt`는 비워 둔다.
+3. `npm run doctor`의 "Wan2.2 TI2V 5B 실행 환경 (diffusers, 선택)"과 "가중치 (@b8fff731, 선택)"가 ✓이면 된다.
+   요청에 `"videoModel": "wan2.2-ti2v-5b-tiled"`(복원만 타일)나 `"wan2.2-ti2v-5b"`를 넣어 고른다.

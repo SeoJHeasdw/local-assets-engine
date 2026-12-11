@@ -17,9 +17,7 @@ Order keeps the 36GB machine inside its memory: the UMT5-XXL text encoder
 the DiT loads. The decode runs in a fresh process because releasing the DiT
 inside one process left about 8.5GiB of MPS memory that the VAE could not reuse.
 
-A model config may swap in another DiT (``transformer``: a distilled
-checkpoint of the same architecture), sample it with FastVideo's DMD schedule
-(``sampler``), decode in overlapping tiles (``vaeTiling``) and cap the MPS
+A model config may decode in overlapping tiles (``vaeTiling``) and cap the MPS
 allocator (``mpsHighWatermarkRatio``). Without those keys the run is the
 model card's pipeline unchanged.
 
@@ -77,17 +75,8 @@ def load_request(path: Path) -> dict[str, Any]:
         raise SystemExit("가로·세로는 32의 배수여야 합니다 (VAE 16배 × 패치 2).")
     if (int(request["frames"]) - 1) % 4:
         raise SystemExit("프레임 수는 4의 배수 + 1이어야 합니다 (VAE 시간 압축 4배).")
-    if (source := request.get("transformer")) and not (source.get("repo") and source.get("revision")):
-        raise SystemExit("transformer에는 repo와 revision이 필요합니다.")
-    if sampler := request.get("sampler"):
-        steps = sampler.get("denoisingSteps") or []
-        if sampler.get("kind") != "dmd" or not steps:
-            raise SystemExit("sampler는 denoisingSteps가 있는 dmd만 지원합니다.")
-        if any(not 0 < int(step) <= 1000 for step in steps) or any(a <= b for a, b in zip(steps, steps[1:])):
-            raise SystemExit("denoisingSteps는 1000 이하에서 줄어드는 정수여야 합니다.")
-        # 증류 모델은 이 스텝들에서만 배웠고 CFG 없이 한 번씩만 돈다.
-        if int(request["steps"]) != len(steps) or float(request["guidance"]) != 1.0:
-            raise SystemExit(f"DMD 샘플러는 {len(steps)}스텝·guidance 1.0(CFG 없음)이어야 합니다.")
+    if request.get("transformer") or request.get("sampler"):
+        raise SystemExit("Wan 영상은 원본 DiT와 원본 일정만 씁니다(transformer·sampler 없음).")
     if tiling := request.get("vaeTiling"):
         tile, overlap = int(tiling.get("tile") or 0), int(tiling.get("overlap") or 0)
         if tile % 32 or overlap % 32 or not 0 < overlap < tile:
@@ -95,16 +84,14 @@ def load_request(path: Path) -> dict[str, Any]:
     return request
 
 
-def missing_weight_files(snapshot: Path, components: tuple[str, ...] = COMPONENTS) -> list[str]:
+def missing_weight_files(snapshot: Path) -> list[str]:
     """Files a diffusers snapshot still lacks. An interrupted download leaves the
-    small files in place, so a non-empty folder alone does not mean it is usable.
-    A snapshot that only lends one component (a distilled transformer) has no
-    model_index.json; pass that component alone."""
+    small files in place, so a non-empty folder alone does not mean it is usable."""
     snapshot = Path(snapshot)
-    if components == COMPONENTS and json_file(snapshot / "model_index.json") is None:
+    if json_file(snapshot / "model_index.json") is None:
         return ["model_index.json"]
     missing: list[str] = []
-    for component in components:
+    for component in COMPONENTS:
         folder = snapshot / component
         if component == "tokenizer":
             if json_file(folder / "tokenizer.json") is None and not (
@@ -159,64 +146,6 @@ def key_frames(count: int) -> dict[str, int]:
     return {"first": 0, "middle": (count - 1) // 2, "last": count - 1}
 
 
-class DmdSampler:
-    """FastVideo's Wan2.2 DMD sampling as the scheduler a diffusers Wan pipeline steps.
-
-    Same arithmetic as ``fastvideo/mlx_runtime/wan22_sample.py`` @d995516d: the
-    DMD steps (1000, 757, 522) index the warped training schedule of
-    ``FlowMatchEulerDiscreteScheduler(shift=5)``, each step predicts
-    x0 = x − σ·v, re-noises x0 to the next σ, and the last step keeps x0. The
-    pipeline still owns everything else (per-token timesteps and the fixed
-    first-frame latent of image-to-video). Re-noise draws continue the pipeline's
-    CPU generator, as FastVideo's torch DMD stage does, so a seed reproduces.
-    """
-
-    order = 1
-
-    def __init__(self, denoising_steps: list[int], shift: float):
-        import torch
-        from diffusers import FlowMatchEulerDiscreteScheduler
-
-        self.torch = torch
-        train = FlowMatchEulerDiscreteScheduler(shift=shift)  # 추론용 부분집합이 아닌 1000칸 학습 일정
-        self.config = train.config
-        self.train_timesteps = train.timesteps.cpu().double()
-        self.train_sigmas = train.sigmas.cpu().double()
-        warped = torch.cat((train.timesteps.cpu(), torch.tensor([0.0], dtype=torch.float32)))
-        self.dmd_timesteps = warped[train.config.num_train_timesteps - torch.tensor(denoising_steps, dtype=torch.long)]
-        self.timesteps = self.dmd_timesteps
-        self.generator = None
-        self._index = 0
-
-    def sigma_for(self, timestep) -> float:
-        # MPS의 argmin을 피해 CPU float64에서 가장 가까운 학습 timestep의 σ를 찾는다.
-        index = int(self.torch.argmin((self.train_timesteps - float(timestep)).abs()))
-        return float(self.train_sigmas[index])
-
-    def set_timesteps(self, num_inference_steps: int, device=None, **_ignored) -> None:
-        if num_inference_steps != len(self.dmd_timesteps):
-            raise ValueError(f"DMD 샘플러는 {len(self.dmd_timesteps)}스텝입니다.")
-        self.timesteps = self.dmd_timesteps.to(device)
-        self._index = 0
-
-    def set_begin_index(self, begin_index: int = 0) -> None:
-        self._index = begin_index
-
-    def describe(self) -> dict[str, Any]:
-        return {"kind": "dmd", "timesteps": [round(float(t), 3) for t in self.dmd_timesteps],
-                "sigmas": [round(self.sigma_for(t), 6) for t in self.dmd_timesteps]}
-
-    def step(self, model_output, timestep, sample, return_dict: bool = False):
-        torch = self.torch
-        x0 = sample.float() - self.sigma_for(timestep) * model_output.float()
-        self._index += 1
-        if self._index >= len(self.timesteps):
-            return (x0.to(sample.dtype),)
-        sigma_next = self.sigma_for(self.timesteps[self._index])
-        noise = torch.randn(sample.shape, generator=self.generator, dtype=torch.float32).to(sample.device)
-        return (((1.0 - sigma_next) * x0 + sigma_next * noise).to(sample.dtype),)
-
-
 class DiffusersBackend:
     """The only part that touches torch and diffusers. Tests replace it."""
 
@@ -230,8 +159,6 @@ class DiffusersBackend:
         self.dtype = getattr(torch, request.get("dtype") or "bfloat16")
         self.vae_dtype = getattr(torch, request.get("vaeDtype") or "float32")
         self.repo, self.revision = request["repo"], request["revision"]
-        self.transformer_source = request.get("transformer")
-        self.sampler = request.get("sampler")
         self.tiling = request.get("vaeTiling")
         self.pipe = None
         self.vae = None
@@ -252,10 +179,6 @@ class DiffusersBackend:
 
     def snapshot(self) -> Path:
         return self._snapshot(self.repo, self.revision)
-
-    def transformer_snapshot(self) -> Path | None:
-        source = self.transformer_source
-        return self._snapshot(source["repo"], source["revision"], ["transformer/*"]) if source else None
 
     def _load(self, cls, **components):
         return cls.from_pretrained(self.repo, revision=self.revision, local_files_only=True,
@@ -289,40 +212,27 @@ class DiffusersBackend:
         return embeds, negative
 
     def load(self, mode: str) -> dict[str, Any]:
-        from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanPipeline, WanTransformer3DModel
+        from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanPipeline
 
         # 모델 카드가 VAE만 float32로 불러온다. 복원 품질을 위해 그대로 따른다.
         vae = AutoencoderKLWan.from_pretrained(self.repo, subfolder="vae", revision=self.revision,
                                                local_files_only=True, torch_dtype=self.vae_dtype)
         components: dict[str, Any] = {"vae": vae, "text_encoder": None, "tokenizer": None}
-        if source := self.transformer_source:
-            # 같은 구조의 증류 DiT만 바꾼다. 문장 인코더·VAE는 원본과 같은 파일이라 원본 스냅샷을 쓴다.
-            components["transformer"] = WanTransformer3DModel.from_pretrained(
-                source["repo"], subfolder="transformer", revision=source["revision"],
-                local_files_only=True, torch_dtype=self.dtype)
         cls = WanImageToVideoPipeline if mode == "i2v" else WanPipeline
         self.pipe = self._load(cls, **components).to(self.device)
         self.pipe.set_progress_bar_config(disable=True)
         if mode == "i2v" and not self.pipe.config.expand_timesteps:
             raise SystemExit("이 모델은 첫 프레임을 latent로 넣는 방식(expand_timesteps)을 지원하지 않습니다.")
-        if self.sampler:
-            self.pipe.scheduler = DmdSampler(list(self.sampler["denoisingSteps"]), float(self.sampler["shift"]))
         self.vae, self.video_processor = self.pipe.vae, self.pipe.video_processor
         self.sample_memory("loaded")
         scheduler = self.pipe.scheduler
         info = {"pipeline": cls.__name__, "scheduler": type(scheduler).__name__,
                 "flowShift": scheduler.config.get("flow_shift", scheduler.config.get("shift")),
-                "solver": scheduler.config.get("solver_type"), "transformer": self.transformer_source,
-                "vaeTiling": self.tiling}
-        if isinstance(scheduler, DmdSampler):
-            info["sampler"] = scheduler.describe()
+                "solver": scheduler.config.get("solver_type"), "vaeTiling": self.tiling}
         return info
 
     def denoise(self, request: dict[str, Any], image, embeds, negative, on_step: Callable[[int], None]):
         generator = self.torch.Generator(device="cpu").manual_seed(int(request["seed"]))
-        if isinstance(self.pipe.scheduler, DmdSampler):
-            # 처음 잡음을 뽑은 같은 생성기에서 다시 섞을 잡음을 이어 뽑는다.
-            self.pipe.scheduler.generator = generator
 
         def step_end(_pipe, index, _timestep, tensors):
             self.sample_memory("firstStep" if index == 0 else None)
@@ -415,7 +325,7 @@ class DiffusersBackend:
             inverse_std = 1.0 / torch.tensor(vae.config.latents_std).view(shape).to(latents.device, latents.dtype)
             z = latents / inverse_std + mean
             if tiling := self.tiling:
-                # 겹친 띠를 섞으므로 통째 복원과 픽셀이 조금 다르다(DECISIONS "첫 측정"·FastWan 절).
+                # 겹친 띠를 섞으므로 통째 복원과 픽셀이 조금 다르다(DECISIONS "첫 측정"·"Wan 복원 메모리" 절).
                 video = self.decode_tiles(z, int(tiling["tile"]), int(tiling["overlap"]))
             else:
                 video = vae.decode(z, return_dict=False)[0]
@@ -511,8 +421,6 @@ def run_denoise(request: dict[str, Any], backend) -> dict[str, Any]:
 
     report("check", 0, "가중치 확인 중")
     missing = missing_weight_files(backend.snapshot())
-    if request.get("transformer"):
-        missing += missing_weight_files(backend.transformer_snapshot(), ("transformer",))
     if missing:
         raise SystemExit("영상 모델 가중치가 다 받아지지 않았습니다: " + ", ".join(missing[:4])
                          + ". docs/SETUP.md의 내려받기 명령을 다시 실행하면 이어서 받습니다.")

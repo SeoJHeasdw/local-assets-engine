@@ -32,9 +32,10 @@ CONTEXT = {
     ("text-to-video", ("height",)): [(("width",), 256)],
     ("image-to-video", ("width",)): [(("height",), 256)],
     ("image-to-video", ("height",)): [(("width",), 256)],
-    # 기본 영상 모델(DMD 증류판)은 스텝·CFG·부정 프롬프트가 고정이다. 범위는 원본 모델에서 본다.
+    # 기본 영상 모델(LTX DFR 증류판)은 스텝·CFG·부정 프롬프트가 고정이고 프레임이 8k+1(최소 9)이다.
+    # 범위는 가장 넓게 받는 Wan 원본 모델에서 본다.
     **{(recipe, (key,)): [(("videoModel",), "wan2.2-ti2v-5b")]
-       for recipe in ("text-to-video", "image-to-video") for key in ("steps", "guidance", "negativePrompt")},
+       for recipe in ("text-to-video", "image-to-video") for key in ("steps", "guidance", "negativePrompt", "frames")},
     ("selftest", ("failAt",)): [(("steps",), 10)],
     ("edit-asset", ("plan", "frame", "crop", "x")): [(("plan", "frame", "crop", "w"), 0.01)],
     ("edit-asset", ("plan", "frame", "crop", "y")): [(("plan", "frame", "crop", "h"), 0.01)],

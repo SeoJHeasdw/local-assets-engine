@@ -17,7 +17,8 @@
 | `src/local_assets_engine/workers/trellis_infer.py`, `mesh_extract.py` | 감축 전 형상·복셀 PBR 저장, 동일 결과의 벡터화 연결 추출 |
 | `src/local_assets_engine/workers/quality_*.py` | 원본 표면 재구성, 형상 오차 제한 감축, 최종 UV·PBR 굽기 |
 | `src/local_assets_engine/workers/gltf_export.py` | 좌표·UV·PBR GLB 계약, 이전 KDTree 원본 복구 |
-| `src/local_assets_engine/workers/video_runner.py` | 영상 환경에서 Wan2.2 TI2V(와 증류판 DiT·DMD 샘플러·타일 복원 옵션)를 diffusers(MPS)로 실행, 파이프라인에 보낸 값 기록 |
+| `src/local_assets_engine/workers/video_runner.py` | 영상 환경에서 선택 모델 Wan2.2 TI2V(원본 일정, 타일 복원 옵션)를 diffusers(MPS)로 실행, 파이프라인에 보낸 값 기록 |
+| `src/local_assets_engine/workers/ltx_runner.py` | LTX 환경에서 기본 모델 LTX-2.5를 Lightricks 공식 DFR 파이프라인(MPS)으로 실행(미리보기·최종 2배), 파이프라인에 보낸 값 기록 |
 | `src/local_assets_engine/uploads.py` | 20MB·1,677만 픽셀 이하 로컬 이미지 가져오기, 경로 없는 ID |
 | `tools/asset_edit.py`, `tools/edit_pixels.mjs` | 측정 프로세스에서 표면 편집 적용, 원본 형상 버퍼 보존 |
 | `electron-app/shared/editing.mjs`, `glb.mjs` | 미리보기·최종 저장이 공유하는 레이어 합성(`renderEdit`)·영역 마스크·표면 투영과 GLB 읽기 |
@@ -44,7 +45,8 @@ javis · CLI   ──HTTP───▶        │
      ┌──────────────┬───────────┴────────┬─────────────────────────┬─────────────────┐
   mflux 이미지   tools.remove_bg     workers/trellis_runner     tools.blender_post   gltfpack
   (.venv)        (.venv, torch MPS)  (trellis-mac/.venv 3.11)   (.venv, bpy)
-     └─ workers/video_runner (engines/video/.venv 3.13, diffusers · torch MPS)
+     ├─ workers/video_runner (engines/video/.venv 3.13, diffusers · torch MPS)
+     └─ workers/ltx_runner (engines/ltx-2/.venv 3.13, 공식 LTX-2 코드 · torch MPS)
 ```
 
 - 앱은 이미 응답하는 엔진이 있으면 그대로 쓰고, 직접 띄운 엔진만 앱이 끝날 때 끈다.
@@ -102,7 +104,8 @@ javis · CLI   ──HTTP───▶        │
 - 화면의 `../shared/x.mjs` import는 URL에서 `/shared/x.mjs`가 된다. model-viewer는
   `/vendor/model-viewer.min.js`로 제공하며 없으면 3D 미리보기만 빠진다.
 - `workers/`는 TRELLIS·영상 환경에서 실행되므로 `local_assets_engine`을 import하지 않는다. 엔진의 doctor는
-  `video_runner`의 표준 라이브러리 함수(`missing_weight_files`)만 가져다 쓰고, torch·diffusers는 함수 안에서만 import한다.
+  `video_runner`·`ltx_runner`의 표준 라이브러리 함수(`missing_weight_files`, `missing_files`)만 가져다 쓰고, torch·diffusers·LTX
+  패키지는 함수 안에서만 import한다.
 - `npm run check:architecture`가 경로 단절·계층 역참조·순환·화면 의존성을 검사한다.
 
 ## HTTP API
@@ -165,7 +168,7 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `text-to-video` | `subject`(필수), `motion`, `camera`, `style`, `preset`(`kind: "video"` 프리셋), `imageModel`, `seed`, `concept`, `videoPrompt`, `negativePrompt`, 영상 입력 | `video-cinematic`, 컨셉 이미지 1장, `concept: true` |
 | `image-to-video` | `uploadId`, `imagePath`(절대 경로), `source: {jobId, assetId}`(이미지) 중 하나, `subject`(없으면 원본의 설명·파일 이름), `motion`, `camera`, `style`, `seed`, `videoPrompt`, `negativePrompt`, 영상 입력 | 원본이 세로면 세로 크기 |
 | `selftest` | `steps` 1~10, `stepSeconds` 0~30, `failAt`(1부터 세는 단계 번호, `steps` 이하) | 2단계, 단계당 0.5초, 실패 없음 |
-| 영상 입력 | `videoModel`(등록된 id), `width`·`height` 256~2048(32의 배수로 내림, 곱이 `maxPixels` 이하), `frames` 5~`maxFrames`(4k+1로 내림), `steps` 1~100, `guidance` 1~20. DMD 모델은 `steps`·`guidance`가 모델 값과 같아야 하고 `negativePrompt`를 받지 않는다(다르면 400). `camera`는 `{shot, angle, move}`에 `video.camera`의 id | 모델 설정: 1280×704(세로 704×1280), 121프레임, 24fps. 기본 FastWan 3스텝·1.0·없음, 원본 Wan 50스텝·5.0·공식 부정 프롬프트 |
+| 영상 입력 | `videoModel`(등록된 id), `videoQuality`(모델의 `qualities` id, LTX만: `previz`·`final`), `width`·`height` 256~2048은 장면 크기(모델의 `sizeMultiple` — Wan 32, LTX 64 — 의 배수로 내림, 곱이 `maxPixels` 이하), `frames` `frameMultiple`+1~`maxFrames`(Wan 4k+1, LTX 8k+1로 내림), `steps` 1~100, `guidance` 1~20. 증류 모델(LTX DFR)은 `steps`·`guidance`가 모델 값과 같아야 하고 `negativePrompt`를 받지 않는다(다르면 400). Wan에 `videoQuality`를 주면 400. `camera`는 `{shot, angle, move}`에 `video.camera`의 id | 모델 설정: 기본 LTX 1920×1088(세로 1088×1920)·`previz`·8 + 3스텝·1.0·없음, Wan 1280×704·50스텝·5.0·공식 부정 프롬프트. 121프레임, 24fps |
 
 후보 시드는 시작 시드부터 1씩 늘린다. 시드를 비우면 엔진이 무작위로 정하고 기록한다.
 
@@ -328,6 +331,7 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `previz` | `python -m local_assets_engine.tools.previz_render` | `@@progress` JSON 줄, 렌더 호출 수 기준 |
 | `video` | `engines/video/.venv/bin/python workers/video_runner.py --request video/request.json --phase denoise` | `@@progress` JSON 줄만(가중치 확인·문장 해석·적재·잡음 제거 스텝). 모델 적재의 tqdm 막대는 무시 |
 | `video-decode` | 같은 worker `--phase decode` | `@@progress` JSON 줄(VAE 적재·복원·저장) |
+| `video` (LTX) | `engines/ltx-2/.venv/bin/python workers/ltx_runner.py --request video/request.json` | `@@progress` JSON 줄(가중치 확인·문장 해석과 적재·1단계·2단계 스텝·복원 묶음). 한 단계로 끝난다 |
 
 - 이미지·3D·영상 생성은 GPU 혼잡 신호(`kIOGPUCommandBufferCallbackErrorTimeout`,
   `Command buffer execution failed`, `Insufficient Memory`)로 끊기면 10초 뒤 한 번 다시
@@ -642,14 +646,26 @@ Blender Z축 반 바퀴를 더해 Unity +Z가 앞이다(눈 위치로 확인). �
    없으면 내려받지 않고 SETUP 안내로 실패한다(`HF_HUB_OFFLINE`, `local_files_only`).
 4. UMT5로 문장을 바꾼 뒤 인코더를 내리고, DiT(bf16)를 올려 잡음을 제거한다. 복원 단계는 VAE(float32)로 복원한다.
    `image-to-video`는 `WanImageToVideoPipeline`의 `expand_timesteps` 경로로 첫 프레임 latent를 고정한다. 시드는 CPU
-   생성기라 같은 버전에서 재현된다. 모델 설정의 선택 키가 이 순서를 바꾸지 않고 부품만 바꾼다.
+   생성기라 같은 버전에서 재현된다. 모델 설정의 선택 키가 이 순서를 바꾸지 않고 복원 방식만 바꾼다.
+   증류 DiT(`transformer`)·DMD 일정(`sampler`)은 받지 않는다(FastWan은 뺐다, DECISIONS).
 
    | 모델 설정 키 | 동작 |
    | --- | --- |
-   | `transformer: {repo, revision}` | 같은 구조의 DiT만 이 스냅샷에서 불러온다. 문장 인코더·VAE·설정은 `repo`·`revision`의 것을 쓴다. 두 스냅샷 모두 완전해야 시작한다(빌린 쪽은 `transformer/`만 본다) |
-   | `sampler: {kind: "dmd", denoisingSteps, shift}` | 파이프라인의 스케줄러를 DMD 샘플러로 바꾼다. `FlowMatchEulerDiscreteScheduler(shift)` 학습 일정에서 `1000 − step` 자리의 timestep을 쓰고, 매 스텝 x0 = x − σ·v, 마지막이 아니면 다음 σ로 새 잡음과 섞는다. 다시 섞을 잡음은 처음 잡음을 뽑은 CPU 생성기에서 이어 뽑는다. CFG는 없다(`guidance` 1.0) |
    | `vaeTiling: {tile, overlap}` | 복원 단계만 같은 모양의 타일로 나눠 복원한다(32의 배수). 축마다 `tile` 이하에서 가장 적은 수의 타일을 고르고, 이웃과 정확히 `overlap`만큼 겹치도록 타일 길이를 줄여 고르게 놓는다. 화면이 `tile` 이하인 축은 나누지 않는다(1280×704에 기본 704/320이면 높이 전체를 덮는 640×704 타일 3×1이라 가로 이음매가 없다). 타일 안은 diffusers 0.40.0 `tiled_decode`와 같은 순서(프레임별 `post_quant_conv` → 캐시를 쓰는 decoder → `unpatchify`)이고, 끝난 타일은 곧바로 CPU로 옮겨 겹침마다 합이 1인 선형 가중치로 섞은 뒤 [-1, 1]로 자른다. 이미지→영상의 첫 프레임 인코딩은 통째로 한다. 통째 복원과 픽셀이 조금 다르다 |
    | `mpsLowWatermarkRatio` | worker 시작 전에 `PYTORCH_MPS_LOW_WATERMARK_RATIO`로 넣는다(0보다 크고 1.7 이하). 이 선을 넘으면 PyTorch가 캐시를 놓고 명령을 일찍 내보낸다. 높은 상한은 기본(1.7)이라 메모리 부족으로 멈추지 않는다. 출력은 같다. 실제 값은 `result.json`의 `model.mpsWatermarks`, 단계별 MPS 할당은 `mpsMemory` |
+   **LTX(`runtime: "ltx-2"`)** 는 3·4를 공식 DFR 파이프라인이 한 프로세스에서 한다(`video` 한 단계, `--phase` 없음).
+   요청에 `files`(트랜스포머·Gemma 4 문장 인코더·영상/소리 VAE·공간 업스케일러)와 `detailingLora`의 저장소·커밋·파일을 싣고,
+   worker가 고정 스냅샷의 파일마다 헤더·길이를 확인한 뒤 시작한다. 설치된 코드의 단계별 스텝이 `sampler.stageSteps`와 다르면
+   모델을 올리기 전에 멈춘다. 품질 단계의 `spatialUpscalings`를 요청에 싣는다. `previz`(1)는 1단계(장면 크기의 절반,
+   생성 키프레임 칸)와 2단계(디테일 IC-LoRA, 장면 크기)다. `final`(2)은 같은 장면 크기를 요청 `width`·`height`의 절반으로
+   두고 결과를 2배(기본 3840×2176)로 보낸다. 공식 파이프라인이 1단계를 4분의 1, 2단계를 절반(= 장면 크기)에서 같은
+   시드 오프셋으로 돌아 미리보기와 같은 장면을 만들고, 최종 크기 마무리 디테일(첫 스텝 성긴 타일 + 나머지 촘촘한 타일,
+   루프 둘)을 더한다. 첫 프레임(`input.png`)은 두 단계 모두 장면 크기다. 각 루프의 스텝 시간과 시작한
+   시각(`startedAt`, 앞은 적재·LoRA 적용 시간)은 `result.json`의 `passes`(미리보기 [8, 3], 최종 [8, 3, 1, 2]), 모델이 함께 만든 소리는 MP4 안과
+   `audio`(표본율·길이)에 남는다. 트랜스포머는 단계마다 따로 짓고 내린다(`model.pipeline.stageWeights: "separate"`, 근거는
+   DECISIONS). 최종 단계의 공식 코드 결함 두 가지(MPS 프레임의 Lanczos 확대, 시간 2배 없는 마무리의 시간 창 경계)는
+   worker가 공식 함수를 감싸 우회한다(DECISIONS). 이미지→영상은 0번 프레임 latent를 입력 이미지로 바꾼다(세기 1.0). worker는 끝날 때 인터프리터 정리를
+   건너뛰고 종료 코드만 남긴다(OpenImageIO 바인딩의 누수 경고가 실패 이유를 덮지 않게).
 5. worker가 `video/video.mp4`(H.264, CRF·프리셋은 모델 설정의 `encode`), `first.png`·`middle.png`·`last.png`,
    `result.json`(보낸 값 `sent`, 단계별 초, 스텝별 초, MPS 드라이버 최대 할당, 단계 경계의 MPS 할당 `mpsMemory`, 버전)을 쓴다.
    복원 뒤 값 범위 변환(x·0.5 + 0.5, 자르기)은 CPU에서 한다(같은 값). 인코더를 닫은 뒤 MP4를
@@ -660,7 +676,9 @@ Blender Z축 반 바퀴를 더해 Unity +Z가 앞이다(눈 위치로 확인). �
 | --- | --- |
 | `model`, `repo`, `revision`, `mode` | 모델 id, 저장소·커밋, `i2v`·`t2v` |
 | `pipeline`, `scheduler`, `flowShift` | worker가 실제로 쓴 파이프라인·스케줄러와 flow shift |
-| `transformer`, `sampler`, `vaeTiling` | 빌린 DiT의 저장소·커밋, DMD 샘플러가 쓴 timestep·σ, 타일 복원 설정. 원본 경로면 `null` |
+| `sampler`, `vaeTiling` | LTX의 `{kind: "dfr", stageSteps}`, Wan 타일 복원 설정. 없으면 `null` |
+| `videoQuality`, `spatialUpscalings`, `sceneWidth`, `sceneHeight` | 고른 품질 단계(Wan은 `null`), 1·2, 첫 프레임·1·2단계의 장면 크기. `width`·`height`는 결과 크기다 |
+| `runtime`, `detailingLora`, `audio` | `diffusers`·`ltx-2`, LTX 디테일 LoRA의 저장소·커밋·파일, LTX가 함께 만든 소리의 표본율·길이. Wan이면 `null` |
 | `prompt`, `negativePrompt` | 파이프라인이 받은 문장(worker 반환값). 다음 요청의 `videoPrompt`로 고쳐 보낸다 |
 | `promptEdited`, `promptParts`, `camera` | 사람이 고친 문장인지, 조립 조각(주제·움직임·카메라 문장·스타일), 고른 카메라 id |
 | `width`, `height`, `frames`, `fps`, `seconds`, `steps`, `guidance`, `seed` | 보낸 생성 조건 |

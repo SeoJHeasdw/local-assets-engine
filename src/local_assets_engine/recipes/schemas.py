@@ -127,16 +127,20 @@ def _video_inputs(presets: dict[str, Any]) -> Schema:
     if not models:
         return {}
     default = models[0]
-    size = f"32의 배수로 내린다. 가로×세로는 모델의 maxPixels({default['maxPixels']:,}) 이하"
+    size = f"모델의 sizeMultiple(Wan 32, LTX 64)의 배수로 내린다. 가로×세로는 모델의 maxPixels({default['maxPixels']:,}) 이하"
     return {
         "videoModel": _choice([model["id"] for model in models], default["id"]),
-        "width": _integer(256, 2048, description=f"비우면 {default['width']}(세로 원본은 {default['height']}). {size}"),
-        "height": _integer(256, 2048, description=f"비우면 {default['height']}(세로 원본은 {default['width']}). {size}"),
+        "videoQuality": _choice(
+            sorted({quality["id"] for model in models for quality in model.get("qualities") or []}),
+            default.get("quality"),
+            "LTX만. previz는 장면 크기 그대로, final은 같은 시드의 previz와 같은 장면을 가로·세로 2배로 다듬는다"),
+        "width": _integer(256, 2048, description=f"장면 크기. 비우면 {default['width']}(세로 원본은 {default['height']}). {size}"),
+        "height": _integer(256, 2048, description=f"장면 크기. 비우면 {default['height']}(세로 원본은 {default['width']}). {size}"),
         "frames": _integer(5, max(model["maxFrames"] for model in models), default["frames"],
-                           "4의 배수+1로 내린다. 고른 모델의 maxFrames 이하"),
-        "steps": _integer(1, 100, default["steps"], "DMD 증류 모델은 모델 값만 받는다"),
-        "guidance": _number(1.0, 20.0, default["guidance"], "DMD 증류 모델은 1.0(CFG 없음)만 받는다"),
-        "negativePrompt": _text(video.MAX_TEXT, "비우면 모델의 공식 부정 프롬프트. DMD 증류 모델은 받지 않는다"),
+                           "모델의 frameMultiple(Wan 4, LTX 8)의 배수+1로 내린다. 고른 모델의 maxFrames 이하"),
+        "steps": _integer(1, 100, default["steps"], "증류 모델(LTX DFR)은 모델 값만 받는다"),
+        "guidance": _number(1.0, 20.0, default["guidance"], "증류 모델(LTX DFR)은 1.0(CFG 없음)만 받는다"),
+        "negativePrompt": _text(video.MAX_TEXT, "비우면 모델의 공식 부정 프롬프트. 증류 모델(LTX DFR)은 받지 않는다"),
     }
 
 

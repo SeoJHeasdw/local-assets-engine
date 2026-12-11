@@ -31,6 +31,19 @@ if sys.argv[sys.argv.index("--phase") + 1] == "denoise":
 else:
     worker.run_decode(request, FakeBackend(snapshot), writer=fake_writer)
 """
+FAKE_LTX_WORKER = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(TESTS)!r})
+from test_ltx_worker import FakeLtxBackend, fake_cache, fake_verifier
+from local_assets_engine.workers import ltx_runner as worker
+
+request = worker.load_request(Path(sys.argv[sys.argv.index("--request") + 1]))
+assert "--phase" not in sys.argv
+worker.run(request, FakeLtxBackend(fake_cache(Path(request["outputDir"]) / "hub")), verifier=fake_verifier)
+"""
+LTX = "ltx-2.5-dfr"
+WAN = "wan2.2-ti2v-5b"
 
 
 def presets():
@@ -49,9 +62,12 @@ def original():
     return next(m for m in presets()["videoModels"] if m["id"] == "wan2.2-ti2v-5b")
 
 
-def test_default_is_the_distilled_model_and_the_original_keeps_the_model_card_defaults():
-    # 2026-10-19 같은 입력 비교 뒤 사용자가 FastWan을 기본으로 골랐다(DECISIONS).
-    assert presets()["videoModel"]["id"] == "fastwan2.2-ti2v-5b"
+def test_default_is_ltx_previz_and_the_wan_original_keeps_the_model_card_defaults():
+    # 2026-12-11 같은 입력 비교 뒤 사용자가 LTX-2.5를 기본으로 고르고 FastWan을 뺐다(DECISIONS).
+    default = presets()["videoModel"]
+    assert default["id"] == LTX and default["quality"] == "previz"
+    assert [(q["id"], q["spatialUpscalings"]) for q in default["qualities"]] == [("previz", 1), ("final", 2)]
+    assert [m["id"] for m in presets()["videoModels"]] == [WAN, "wan2.2-ti2v-5b-tiled"]
     model = original()
     assert model["repo"] == "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
     assert model["revision"] == "b8fff7315c768468a5333511427288870b2e9635"
@@ -62,28 +78,13 @@ def test_default_is_the_distilled_model_and_the_original_keeps_the_model_card_de
 def test_config_rejects_unpinned_revisions_and_impossible_defaults(tmp_path):
     for change, message in (
         (lambda d: d["videoModel"].update(revision="main"), "커밋 해시"),
-        (lambda d: d["videoModel"].update(frames=120), "4의 배수"),
-        (lambda d: d["videoModel"].update(width=1300), "32의 배수"),
+        (lambda d: d["videoModels"][0].update(revision="main"), "커밋 해시"),
+        (lambda d: d["videoModels"][0].update(frames=120), "4의 배수"),
+        (lambda d: d["videoModels"][0].update(width=1300), "32의 배수"),
         (lambda d: d["video"]["camera"]["move"].append({"id": "static", "text": "x"}), "중복"),
     ):
         with pytest.raises(PresetError, match=message):
             load_presets(write_presets(tmp_path, change))
-
-
-FASTWAN = "fastwan2.2-ti2v-5b"
-
-
-def test_distilled_choice_borrows_only_the_transformer_and_pins_it():
-    model = presets()["videoModel"]
-    base = original()
-    assert (model["repo"], model["revision"]) == (base["repo"], base["revision"])
-    assert model["transformer"] == {"repo": "FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers",
-                                    "revision": "3e187042a324f6f5fb68fd22110a78725253de8f"}
-    assert model["sampler"] == {"kind": "dmd", "denoisingSteps": [1000, 757, 522], "shift": 5.0}
-    assert (model["steps"], model["guidance"], model["negativePrompt"]) == (3, 1.0, "")
-    # 원본 모델은 통째 복원 그대로다. 타일 복원은 고른 모델에만 붙는다.
-    assert "vaeTiling" not in base and "mpsHighWatermarkRatio" not in base
-    assert model["vaeTiling"] == {"tile": 704, "overlap": 320}
 
 
 def test_tiled_choice_differs_from_the_original_only_in_how_it_decodes():
@@ -93,31 +94,20 @@ def test_tiled_choice_differs_from_the_original_only_in_how_it_decodes():
     assert changed == {"id", "label", "hint", "vaeTiling", "mpsHighWatermarkRatio"}
 
 
-def test_config_rejects_impossible_distilled_and_tiling_settings(tmp_path):
-    def fastwan(change):
-        return lambda d: change(d["videoModel"])
+def test_config_rejects_impossible_wan_settings(tmp_path):
+    def tiled(change):
+        return lambda d: change(d["videoModels"][1])
 
     for change, message in (
-        (fastwan(lambda m: m["transformer"].update(revision="main")), "transformer.revision"),
-        (fastwan(lambda m: m.update(steps=4)), "DMD"),
-        (fastwan(lambda m: m.update(guidance=5.0)), "DMD"),
-        (fastwan(lambda m: m["sampler"].update(kind="unipc")), "dmd만"),
-        (fastwan(lambda m: m["vaeTiling"].update(overlap=0)), "vaeTiling"),
-        (fastwan(lambda m: m.update(mpsHighWatermarkRatio=0)), "mpsHighWatermarkRatio"),
+        (tiled(lambda m: m["vaeTiling"].update(overlap=0)), "vaeTiling"),
+        (tiled(lambda m: m.update(mpsHighWatermarkRatio=0)), "mpsHighWatermarkRatio"),
+        # FastWan의 증류 DiT·DMD 일정은 뺐다. Wan은 원본 일정만, 품질 단계 없이 받는다.
+        (tiled(lambda m: m.update(sampler={"kind": "dmd", "denoisingSteps": [1000], "shift": 5.0})), "원본 일정"),
+        (tiled(lambda m: m.update(transformer={"repo": "x/y", "revision": "c" * 40})), "원본 일정"),
+        (tiled(lambda m: m.update(qualities=[{"id": "final", "spatialUpscalings": 2}])), "품질 단계"),
     ):
         with pytest.raises(PresetError, match=message):
             load_presets(write_presets(tmp_path, change))
-
-
-def test_distilled_requests_keep_three_steps_without_cfg():
-    params, _ = video._prepare_text_to_video({"subject": "fox", "videoModel": FASTWAN, "concept": False}, presets(), None)
-    assert (params["steps"], params["guidance"], params["negativePrompt"]) == (3, 1.0, "")
-    assert (params["width"], params["height"], params["frames"]) == (1280, 704, 121)
-    for bad in ({"steps": 50}, {"guidance": 5.0}, {"negativePrompt": "blurry"}):
-        with pytest.raises(PresetError, match="3스텝·CFG 없음"):
-            video._prepare_text_to_video({"subject": "fox", "videoModel": FASTWAN, **bad}, presets(), None)
-    # 같은 값을 적어 보내는 것은 받는다.
-    video._prepare_text_to_video({"subject": "fox", "videoModel": FASTWAN, "steps": 3, "guidance": 1}, presets(), None)
 
 
 def test_composition_goes_into_the_first_frame_and_movement_only_into_the_video():
@@ -134,7 +124,8 @@ def test_composition_goes_into_the_first_frame_and_movement_only_into_the_video(
         "cinematic live-action film, photorealistic, natural lighting, golden hour.")
     assert params["videoPromptEdited"] is False
     assert params["videoPromptParts"]["camera"].startswith("wide shot")
-    assert (params["width"], params["height"], params["frames"], params["count"]) == (1280, 704, 121, 1)
+    assert (params["width"], params["height"], params["frames"], params["count"]) == (1920, 1088, 121, 1)
+    assert (params["videoQuality"], params["outputWidth"], params["outputHeight"]) == ("previz", 1920, 1088)
     assert params["removeBackground"] is False and params["concept"] is True
     assert params["seeds"] == [7] and params["videoSeed"] == 7
     assert params["negativePrompt"] == presets()["videoModel"]["negativePrompt"]
@@ -159,7 +150,9 @@ def test_bad_video_requests_are_rejected_before_queueing():
         ({"subject": ""}, "무엇을"),
         ({"subject": "fox", "camera": {"move": "barrel-roll"}}, "카메라"),
         ({"subject": "fox", "camera": {"zoom": "in"}}, "camera"),
-        ({"subject": "fox", "width": 1280, "height": 1280}, "픽셀"),
+        ({"subject": "fox", "width": 2048, "height": 2048}, "픽셀"),
+        ({"subject": "fox", "videoQuality": "ultra"}, "알 수 없는 영상 품질"),
+        ({"subject": "fox", "videoModel": WAN, "videoQuality": "final"}, "품질 단계를 고를 수 없습니다"),
         ({"subject": "fox", "preset": "item-icon"}, "video"),
         ({"subject": "fox", "videoPrompt": "x" * 2001}, "2000자"),
     ):
@@ -183,7 +176,7 @@ def test_image_to_video_follows_the_source_orientation_and_lineage(tmp_path):
     request = image_job(store)
     params, title = video._prepare_image_to_video({**request, "motion": "the knight raises a sword"}, presets(), store)
     assert title == "영상 · knight" and params["source"] == request["source"]
-    assert (params["width"], params["height"]) == (704, 1280)
+    assert (params["width"], params["height"]) == (1088, 1920)
     assert params["videoPrompt"] == "knight. the knight raises a sword."
     with pytest.raises(PresetError, match="찾을 수 없습니다"):
         video._prepare_image_to_video({"source": {"jobId": "nope", "assetId": "a01"}}, presets(), store)
@@ -195,6 +188,10 @@ def fake_engine(tmp_path, monkeypatch):
     script.write_text(FAKE_WORKER)
     monkeypatch.setattr(video, "video_python", lambda: Path(sys.executable))
     monkeypatch.setattr(video, "WORKER", script)
+    ltx_script = tmp_path / "fake_ltx_worker.py"
+    ltx_script.write_text(FAKE_LTX_WORKER)
+    monkeypatch.setattr(video, "ltx_python", lambda: Path(sys.executable))
+    monkeypatch.setattr(video, "LTX_WORKER", ltx_script)
     store = JobStore(tmp_path / "jobs")
     return store, Runner(store, recipes={r.id: r for r in (video.TEXT_TO_VIDEO, video.IMAGE_TO_VIDEO)})
 
@@ -203,7 +200,7 @@ def test_image_to_video_runs_measured_and_records_the_sent_prompt(fake_engine):
     store, runner = fake_engine
     request = image_job(store, size=(1200, 800))
     job = runner.run_job(runner.create("image-to-video", {
-        **request, "motion": "the knight raises a sword", "camera": {"move": "orbit"},
+        **request, "motion": "the knight raises a sword", "camera": {"move": "orbit"}, "videoModel": WAN,
         "width": 384, "height": 256, "frames": 9, "steps": 3, "seed": 5,
     })["id"])
     assert job["state"] == "done", job["error"]
@@ -229,25 +226,19 @@ def test_image_to_video_runs_measured_and_records_the_sent_prompt(fake_engine):
     assert [s["name"] for s in job["stages"]] == ["video", "video-decode"]
 
 
-def test_the_worker_request_carries_the_distilled_sampler_and_tiling(fake_engine):
+def test_the_worker_request_carries_tiling_only_for_the_tiled_wan_choice(fake_engine):
     store, runner = fake_engine
-    job = runner.run_job(runner.create("text-to-video", {
-        "subject": "fox", "videoModel": FASTWAN, "concept": False, "width": 256, "height": 256, "frames": 5,
-    })["id"])
+    base = {"subject": "fox", "concept": False, "width": 256, "height": 256, "frames": 5, "steps": 2}
+    job = runner.run_job(runner.create("text-to-video", {**base, "videoModel": "wan2.2-ti2v-5b-tiled"})["id"])
     assert job["state"] == "done", job["error"]
     sent = json.loads((store.job_dir(job["id"]) / "video/request.json").read_text())
-    assert sent["transformer"]["repo"] == "FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers"
-    assert sent["sampler"]["denoisingSteps"] == [1000, 757, 522] and sent["steps"] == 3
-    assert sent["guidance"] == 1.0 and sent["negativePrompt"] == ""
     assert sent["vaeTiling"] == {"tile": 704, "overlap": 320} and sent["mpsHighWatermarkRatio"] == 1.0
-    assert job["assets"][0]["meta"]["model"] == FASTWAN
+    assert sent["sampler"] is None and "transformer" not in sent and "spatialUpscalings" not in sent
+    assert job["assets"][0]["meta"]["videoQuality"] is None
 
-    job = runner.run_job(runner.create("text-to-video", {
-        "subject": "fox", "concept": False, "width": 256, "height": 256, "frames": 5, "steps": 2,
-        "videoModel": "wan2.2-ti2v-5b",
-    })["id"])
+    job = runner.run_job(runner.create("text-to-video", {**base, "videoModel": WAN})["id"])
     sent = json.loads((store.job_dir(job["id"]) / "video/request.json").read_text())
-    assert sent["transformer"] is sent["sampler"] is sent["vaeTiling"] is sent["mpsHighWatermarkRatio"] is None
+    assert sent["sampler"] is sent["vaeTiling"] is sent["mpsHighWatermarkRatio"] is None
 
 
 def test_text_to_video_animates_its_concept_or_uses_text_mode(fake_engine, monkeypatch):
@@ -260,7 +251,7 @@ def test_text_to_video_animates_its_concept_or_uses_text_mode(fake_engine, monke
         return [{"file": path, "error": None, "checks": {}, "asset": asset}]
 
     monkeypatch.setattr(video, "generate_candidates", concept)
-    base = {"subject": "fox", "width": 256, "height": 256, "frames": 5, "seed": 3}
+    base = {"subject": "fox", "videoModel": WAN, "width": 256, "height": 256, "frames": 5, "seed": 3}
     job = runner.run_job(runner.create("text-to-video", base)["id"])
     assert job["state"] == "done", job["error"]
     concept_asset, clip = job["assets"]
@@ -277,7 +268,7 @@ def test_a_missing_video_environment_points_at_the_setup_script(tmp_path, monkey
     monkeypatch.setattr(video, "video_python", lambda: tmp_path / "missing/python")
     store = JobStore(tmp_path / "jobs")
     runner = Runner(store, recipes={video.TEXT_TO_VIDEO.id: video.TEXT_TO_VIDEO})
-    job = runner.run_job(runner.create("text-to-video", {"subject": "fox", "concept": False})["id"])
+    job = runner.run_job(runner.create("text-to-video", {"subject": "fox", "concept": False, "videoModel": WAN})["id"])
     assert job["state"] == "failed" and "setup_video.sh" in job["error"]
 
 
@@ -297,9 +288,12 @@ def test_estimates_group_video_jobs_by_what_changes_run_time():
     params, _ = video._prepare_text_to_video({"subject": "fox", "seed": 1}, presets(), None)
     renamed = {**params, "videoModelConfig": {**params["videoModelConfig"], "label": "새 이름"}}
     fewer = {**params, "frames": 49}
+    final, _ = video._prepare_text_to_video({"subject": "fox", "seed": 1, "videoQuality": "final"}, presets(), None)
     key = condition_key({"recipe": "text-to-video", "params": params})
     assert key == condition_key({"recipe": "text-to-video", "params": renamed})
     assert key != condition_key({"recipe": "text-to-video", "params": fewer})
+    # 최종 단계는 장면 크기가 같아도 걸리는 시간이 다르다.
+    assert key != condition_key({"recipe": "text-to-video", "params": final})
 
 
 def test_doctor_counts_only_complete_pinned_snapshots(tmp_path, monkeypatch):
@@ -325,12 +319,115 @@ def test_doctor_counts_only_complete_pinned_snapshots(tmp_path, monkeypatch):
     old = time.time() - doctor.DOWNLOAD_ACTIVE_S - 60
     os.utime(folder / "blobs/abc.incomplete", (old, old))
     assert doctor.snapshot_missing(repo, revision) == ["vae/*.safetensors"]
-    # 증류 DiT만 빌려 주는 스냅샷은 model_index.json 없이 transformer만 갖춘다.
-    lent = tmp_path / "models--FastVideo--FastWan" / "snapshots" / revision
-    fake_snapshot(lent)
-    import shutil as _shutil
-    for name in ("model_index.json", "vae", "text_encoder", "tokenizer", "scheduler"):
-        target = lent / name
-        _shutil.rmtree(target) if target.is_dir() else target.unlink()
-    assert doctor.snapshot_missing("FastVideo/FastWan", revision) == ["model_index.json"]
-    assert doctor.snapshot_missing("FastVideo/FastWan", revision, ("transformer",)) == []
+
+
+def test_ltx_choice_pins_every_file_and_keeps_its_fixed_dfr_schedule():
+    model = presets()["videoModel"]
+    assert model["runtime"] == "ltx-2" and model["license"] == "LTX-2 Community License"
+    assert (model["repo"], model["revision"]) == ("Lightricks/LTX-2.5", "69ecadd4932572caf956135d41cbcdbd697aa442")
+    assert model["detailingLora"]["revision"] == "0d85601add8298d431507144d370c9aa00ac7863"
+    assert model["sampler"] == {"kind": "dfr", "stageSteps": [8, 3]}
+    assert (model["steps"], model["guidance"], model["negativePrompt"]) == (11, 1.0, "")
+    params, _ = video._prepare_text_to_video({"subject": "fox", "videoModel": LTX, "concept": False}, presets(), None)
+    assert (params["width"], params["height"], params["frames"], params["fps"]) == (1920, 1088, 121, 24)
+    # DFR은 1단계가 절반 해상도라 64의 배수, VAE 시간 압축이 8배라 8k+1로 내린다.
+    params, _ = video._prepare_text_to_video({"subject": "fox", "videoModel": LTX, "concept": False,
+                                              "width": 1000, "height": 500, "frames": 70}, presets(), None)
+    assert (params["width"], params["height"], params["frames"]) == (960, 448, 65)
+    for bad in ({"steps": 8}, {"guidance": 3.0}, {"negativePrompt": "blurry"}):
+        with pytest.raises(PresetError, match="11스텝·CFG 없음"):
+            video._prepare_text_to_video({"subject": "fox", "videoModel": LTX, **bad}, presets(), None)
+
+
+def test_final_quality_keeps_the_scene_size_and_doubles_only_the_output():
+    # 장면 크기(첫 프레임·1·2단계)는 미리보기와 같고 결과만 가로·세로 2배라, 같은 시드면 같은 장면이다.
+    previz, _ = video._prepare_text_to_video({"subject": "fox", "concept": False}, presets(), None)
+    final, _ = video._prepare_text_to_video({"subject": "fox", "concept": False, "videoQuality": "final"},
+                                            presets(), None)
+    assert (final["width"], final["height"]) == (previz["width"], previz["height"]) == (1920, 1088)
+    assert (final["outputWidth"], final["outputHeight"], final["spatialUpscalings"]) == (3840, 2176, 2)
+    assert (previz["outputWidth"], previz["outputHeight"], previz["spatialUpscalings"]) == (1920, 1088, 1)
+    # 장면 크기는 64의 배수로 내리므로 결과는 늘 4배 디테일이 요구하는 128의 배수다.
+    small, _ = video._prepare_text_to_video({"subject": "fox", "concept": False, "videoQuality": "final",
+                                             "width": 1000, "height": 500}, presets(), None)
+    assert (small["outputWidth"], small["outputHeight"]) == (1920, 896)
+
+
+def test_config_rejects_impossible_ltx_settings(tmp_path):
+    def ltx(change):
+        return lambda d: change(d["videoModel"])
+
+    for change, message in (
+        (ltx(lambda m: m["detailingLora"].update(revision="main")), "detailingLora"),
+        (ltx(lambda m: m["files"].update(transformer="../outside.safetensors")), "safetensors 경로"),
+        (ltx(lambda m: m["files"].pop("audioVae")), "safetensors 경로"),
+        (ltx(lambda m: m.update(steps=12)), "stageSteps의 합"),
+        (ltx(lambda m: m["sampler"].update(kind="dmd")), "dfr"),
+        (ltx(lambda m: m.update(sizeMultiple=32, width=1280, height=704)), "64의"),
+        (ltx(lambda m: m.update(frames=120)), "8의 배수"),
+        (ltx(lambda m: m.update(vaeTiling={"tile": 704, "overlap": 320})), "diffusers 모델 설정"),
+        (ltx(lambda m: m.update(runtime="mlx")), "runtime"),
+        (ltx(lambda m: m.update(quality="ultra")), "qualities"),
+        (ltx(lambda m: m.update(qualities=[])), "qualities"),
+        (ltx(lambda m: m["qualities"].append({"id": "previz", "spatialUpscalings": 1})), "qualities"),
+        (ltx(lambda m: m["qualities"][1].update(spatialUpscalings=3)), "spatialUpscalings"),
+        (lambda d: d["videoModels"][0].update(sizeMultiple=64), "32의 배수 크기"),
+    ):
+        with pytest.raises(PresetError, match=message):
+            load_presets(write_presets(tmp_path, change))
+
+
+def test_ltx_runs_as_one_measured_stage_with_its_pinned_files(tmp_path, monkeypatch):
+    script = tmp_path / "fake_ltx_worker.py"
+    script.write_text(FAKE_LTX_WORKER)
+    monkeypatch.setattr(video, "ltx_python", lambda: Path(sys.executable))
+    monkeypatch.setattr(video, "LTX_WORKER", script)
+    monkeypatch.setattr(video, "video_python", lambda: tmp_path / "missing/python")
+    store = JobStore(tmp_path / "jobs")
+    runner = Runner(store, recipes={video.TEXT_TO_VIDEO.id: video.TEXT_TO_VIDEO})
+    job = runner.run_job(runner.create("text-to-video", {
+        "subject": "fox", "videoModel": LTX, "concept": False, "width": 320, "height": 256, "frames": 17, "seed": 4,
+    })["id"])
+    assert job["state"] == "done", job["error"]
+    assert [s["name"] for s in job["stages"]] == ["video"]
+    [stage] = job["stages"]
+    assert stage["seconds"] > 0 and stage["peakMemoryBytes"] > 0 and stage["progress"] == 1.0
+    sent = json.loads((store.job_dir(job["id"]) / "video/request.json").read_text())
+    model = presets()["videoModel"]
+    assert sent["files"] == model["files"] and sent["detailingLora"] == model["detailingLora"]
+    assert sent["sampler"] == model["sampler"] and sent["seed"] == 4
+    # Wan 전용 값은 LTX 요청에 싣지 않는다.
+    assert not {"negativePrompt", "steps", "guidance", "vaeTiling", "transformer"} & set(sent)
+    [clip] = job["assets"]
+    meta = clip["meta"]
+    assert meta["model"] == LTX and meta["runtime"] == "ltx-2" and meta["pipeline"] == "DFRPipeline"
+    assert meta["steps"] == 11 and meta["guidance"] == 1.0 and meta["negativePrompt"] is None
+    assert meta["audio"] == {"sampleRate": 24000, "seconds": 2.0}
+    assert meta["detailingLora"] == model["detailingLora"]
+    assert sent["spatialUpscalings"] == 1 and meta["videoQuality"] == "previz" and meta["spatialUpscalings"] == 1
+
+
+def test_ltx_final_quality_sends_twice_the_scene_and_keeps_the_scene_sized_first_frame(fake_engine):
+    store, runner = fake_engine
+    request = image_job(store, size=(1200, 800))
+    job = runner.run_job(runner.create("image-to-video", {
+        **request, "motion": "the knight raises a sword", "videoQuality": "final",
+        "width": 384, "height": 256, "frames": 17, "seed": 4,
+    })["id"])
+    assert job["state"] == "done", job["error"]
+    sent = json.loads((store.job_dir(job["id"]) / "video/request.json").read_text())
+    assert (sent["width"], sent["height"], sent["spatialUpscalings"]) == (768, 512, 2)
+    meta = job["assets"][0]["meta"]
+    assert (meta["width"], meta["height"], meta["sceneWidth"], meta["sceneHeight"]) == (768, 512, 384, 256)
+    assert meta["videoQuality"] == "final" and meta["spatialUpscalings"] == 2
+    # 첫 프레임은 장면 크기 그대로다. 미리보기와 같은 그림을 받아야 같은 장면이 나온다.
+    with Image.open(store.resolve_file(job["id"], meta["inputImage"])) as first:
+        assert first.size == (384, 256)
+
+
+def test_a_missing_ltx_environment_points_at_its_setup_script(tmp_path, monkeypatch):
+    monkeypatch.setattr(video, "ltx_python", lambda: tmp_path / "missing/python")
+    store = JobStore(tmp_path / "jobs")
+    runner = Runner(store, recipes={video.TEXT_TO_VIDEO.id: video.TEXT_TO_VIDEO})
+    job = runner.run_job(runner.create("text-to-video", {"subject": "fox", "concept": False, "videoModel": LTX})["id"])
+    assert job["state"] == "failed" and "setup_ltx.sh" in job["error"]

@@ -1124,44 +1124,61 @@
     ]
   },
   "videoModel": {
-    "id": "fastwan2.2-ti2v-5b",
-    "label": "FastWan2.2 TI2V 5B (3스텝)",
-    "hint": "Wan2.2 TI2V 5B를 3스텝으로 증류한 판. 5초 720p를 약 13~16분에, 복원은 화면 높이의 세로 띠 3개",
-    "repo": "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
-    "revision": "b8fff7315c768468a5333511427288870b2e9635",
-    "transformer": {
-      "repo": "FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers",
-      "revision": "3e187042a324f6f5fb68fd22110a78725253de8f"
+    "id": "ltx-2.5-dfr",
+    "label": "LTX-2.5 22B (DFR)",
+    "hint": "Lightricks 공식 DFR: 절반 해상도 8스텝 → 디테일 IC-LoRA로 장면 크기 3스텝. 소리도 함께 만든다. 연 매출 1,000만 달러 미만의 개인 작업(DECISIONS 라이선스)",
+    "repo": "Lightricks/LTX-2.5",
+    "revision": "69ecadd4932572caf956135d41cbcdbd697aa442",
+    "files": {
+      "transformer": "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+      "textEncoder": "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+      "videoVae": "vae/ltx-2.5-video-vae-bf16.safetensors",
+      "audioVae": "vae/ltx-2.5-audio-vae-bf16.safetensors",
+      "spatialUpsampler": "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
     },
-    "license": "Apache-2.0",
-    "runtime": "diffusers",
-    "dtype": "bfloat16",
-    "vaeDtype": "float32",
+    "detailingLora": {
+      "repo": "Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler",
+      "revision": "0d85601add8298d431507144d370c9aa00ac7863",
+      "file": "ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors"
+    },
+    "license": "LTX-2 Community License",
+    "runtime": "ltx-2",
     "sampler": {
-      "kind": "dmd",
-      "denoisingSteps": [1000, 757, 522],
-      "shift": 5.0
+      "kind": "dfr",
+      "stageSteps": [8, 3]
     },
-    "vaeTiling": {
-      "tile": 704,
-      "overlap": 320
-    },
-    "mpsHighWatermarkRatio": 1.0,
-    "width": 1280,
-    "height": 704,
-    "maxPixels": 901120,
+    "qualities": [
+      {
+        "id": "previz",
+        "label": "미리보기",
+        "hint": "장면 크기 그대로(기본 1920×1088). 움직임·구도를 고르는 판",
+        "spatialUpscalings": 1,
+        "peakGiB": 54.8
+      },
+      {
+        "id": "final",
+        "label": "최종 (2배 해상도)",
+        "hint": "같은 시드의 미리보기와 같은 장면을 2배 해상도로 한 번 더 다듬는다(기본 3840×2176)",
+        "spatialUpscalings": 2,
+        "peakGiB": 79.9
+      }
+    ],
+    "quality": "previz",
+    "minMemoryGB": 64,
+    "sizeMultiple": 64,
+    "frameMultiple": 8,
+    "width": 1920,
+    "height": 1088,
+    "maxPixels": 2088960,
     "frames": 121,
     "maxFrames": 121,
     "fps": 24,
-    "steps": 3,
+    "steps": 11,
     "guidance": 1.0,
-    "maxSequenceLength": 512,
     "negativePrompt": "",
     "encode": {
-      "codec": "libx264",
       "crf": 16,
-      "preset": "slow",
-      "pixelFormat": "yuv420p"
+      "preset": "slow"
     }
   },
   "videoModels": [

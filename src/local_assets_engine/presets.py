@@ -14,6 +14,9 @@ STANDIN_SHAPES = ("box", "cylinder", "sphere")
 STANDIN_AXES = ("x", "y", "z")
 CAMERA_PARTS = ("shot", "angle", "move")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
+# diffusers: Wan2.2 TI2V(workers/video_runner.py), ltx-2: Lightricks 공식 코드(workers/ltx_runner.py)
+VIDEO_RUNTIMES = ("diffusers", "ltx-2")
+LTX_FILE_ROLES = ("transformer", "textEncoder", "videoVae", "audioVae", "spatialUpsampler")
 
 
 class PresetError(ValueError):
@@ -52,19 +55,21 @@ def _check_video(data: dict[str, Any]) -> None:
         if not COMMIT.match(str(model.get("revision") or "")):
             raise PresetError(f"{model['id']}: revision은 40자리 커밋 해시여야 합니다.")
         width, height, frames = int(model["width"]), int(model["height"]), int(model["frames"])
-        if width % 32 or height % 32 or width * height > int(model["maxPixels"]):
-            raise PresetError(f"{model['id']}: 기본 크기는 32의 배수이고 maxPixels 이하여야 합니다.")
-        if (frames - 1) % 4 or frames > int(model["maxFrames"]):
-            raise PresetError(f"{model['id']}: 프레임 수는 4의 배수 + 1이고 maxFrames 이하여야 합니다.")
-        if "transformer" in model and not COMMIT.match(str((model["transformer"] or {}).get("revision") or "")):
-            raise PresetError(f"{model['id']}: transformer.revision은 40자리 커밋 해시여야 합니다.")
-        if sampler := model.get("sampler"):
-            steps = sampler.get("denoisingSteps") or []
-            if sampler.get("kind") != "dmd" or not steps or "shift" not in sampler:
-                raise PresetError(f"{model['id']}: sampler는 denoisingSteps·shift가 있는 dmd만 지원합니다.")
-            if int(model["steps"]) != len(steps) or float(model["guidance"]) != 1.0 or model.get("negativePrompt"):
-                raise PresetError(f"{model['id']}: DMD 모델은 steps가 denoisingSteps 수, guidance 1.0, "
-                                  "부정 프롬프트 없음이어야 합니다.")
+        size_multiple, frame_multiple = video_multiples(model)
+        if width % size_multiple or height % size_multiple or width * height > int(model["maxPixels"]):
+            raise PresetError(f"{model['id']}: 기본 크기는 {size_multiple}의 배수이고 maxPixels 이하여야 합니다.")
+        if (frames - 1) % frame_multiple or frames > int(model["maxFrames"]):
+            raise PresetError(f"{model['id']}: 프레임 수는 {frame_multiple}의 배수 + 1이고 maxFrames 이하여야 합니다.")
+        runtime = model.get("runtime", "diffusers")
+        if runtime not in VIDEO_RUNTIMES:
+            raise PresetError(f"{model['id']}: runtime은 {', '.join(VIDEO_RUNTIMES)} 중 하나여야 합니다.")
+        if runtime == "ltx-2":
+            _check_ltx(model, size_multiple, frame_multiple)
+            continue
+        if (size_multiple, frame_multiple) != (32, 4):
+            raise PresetError(f"{model['id']}: diffusers Wan 모델은 32의 배수 크기·4k+1 프레임만 받습니다.")
+        if any(key in model for key in ("sampler", "transformer", "qualities")):
+            raise PresetError(f"{model['id']}: diffusers Wan 모델은 원본 일정(sampler·transformer 없음)만, 품질 단계 없이 받습니다.")
         if tiling := model.get("vaeTiling"):
             tile, overlap = int(tiling.get("tile") or 0), int(tiling.get("overlap") or 0)
             if tile % 32 or overlap % 32 or not 0 < overlap < tile:
@@ -180,6 +185,54 @@ def find_image_model(data: dict[str, Any], model_id: str | None = None) -> dict[
         if model["id"] == model_id:
             return model
     raise PresetError(f"알 수 없는 이미지 모델입니다: {model_id}")
+
+
+def _check_ltx(model: dict[str, Any], size_multiple: int, frame_multiple: int) -> None:
+    """LTX-2 DFR: pinned single files, a fixed distilled schedule and the DFR size grid."""
+    files, lora = model.get("files") or {}, model.get("detailingLora") or {}
+    names = [files.get(role) for role in LTX_FILE_ROLES] + [lora.get("file")]
+    if any(not isinstance(name, str) or not name.endswith(".safetensors") or name.startswith("/") or ".." in name
+           for name in names):
+        raise PresetError(f"{model['id']}: files({', '.join(LTX_FILE_ROLES)})와 detailingLora.file은 "
+                          "저장소 안의 .safetensors 경로여야 합니다.")
+    if not (lora.get("repo") and COMMIT.match(str(lora.get("revision") or ""))):
+        raise PresetError(f"{model['id']}: detailingLora에는 repo와 40자리 커밋 revision이 필요합니다.")
+    sampler = model.get("sampler") or {}
+    stage_steps = sampler.get("stageSteps") or []
+    if sampler.get("kind") != "dfr" or len(stage_steps) != 2 or any(int(n) < 1 for n in stage_steps):
+        raise PresetError(f"{model['id']}: sampler는 stageSteps가 두 개인 dfr이어야 합니다.")
+    if int(model["steps"]) != sum(stage_steps) or float(model["guidance"]) != 1.0 or model.get("negativePrompt"):
+        raise PresetError(f"{model['id']}: DFR은 steps가 stageSteps의 합, guidance 1.0, 부정 프롬프트 없음이어야 합니다.")
+    # 1단계가 절반 해상도(64의 배수), VAE 시간 압축이 8배다. 더 큰 배수만 받는다.
+    if size_multiple % 64 or frame_multiple % 8:
+        raise PresetError(f"{model['id']}: DFR은 sizeMultiple이 64의, frameMultiple이 8의 배수여야 합니다.")
+    if any(key in model for key in ("transformer", "vaeTiling", "mpsHighWatermarkRatio")):
+        raise PresetError(f"{model['id']}: transformer·vaeTiling·mpsHighWatermarkRatio는 diffusers 모델 설정입니다.")
+    qualities = model.get("qualities") or []
+    ids = [quality.get("id") for quality in qualities]
+    if not qualities or len(set(ids)) != len(ids) or not all(ids) or model.get("quality") not in ids:
+        raise PresetError(f"{model['id']}: qualities는 id가 겹치지 않는 목록이고 quality가 그중 하나여야 합니다.")
+    if any(quality.get("spatialUpscalings") not in (1, 2) for quality in qualities):
+        raise PresetError(f"{model['id']}: 품질 단계의 spatialUpscalings는 1 또는 2여야 합니다.")
+
+
+def video_quality(model: dict[str, Any], quality_id: str | None = None) -> dict[str, Any] | None:
+    """The model's quality step (LTX: preview at the shot size, final at twice it). Wan has none."""
+    qualities = model.get("qualities") or []
+    if not qualities:
+        if quality_id:
+            raise PresetError(f"{model['label']}은 품질 단계를 고를 수 없습니다.")
+        return None
+    quality_id = quality_id or model["quality"]
+    for quality in qualities:
+        if quality["id"] == quality_id:
+            return quality
+    raise PresetError(f"알 수 없는 영상 품질입니다: {quality_id} ({', '.join(q['id'] for q in qualities)} 중 하나)")
+
+
+def video_multiples(model: dict[str, Any]) -> tuple[int, int]:
+    """Grid a model's size and frame count snap to: Wan is 32 px and 4k+1 frames."""
+    return int(model.get("sizeMultiple", 32)), int(model.get("frameMultiple", 4))
 
 
 def video_models(data: dict[str, Any]) -> list[dict[str, Any]]:

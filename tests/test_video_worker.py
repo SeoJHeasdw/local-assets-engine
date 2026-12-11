@@ -43,17 +43,13 @@ def fake_snapshot(root: Path, *, skip: str | None = None) -> Path:
 class FakeBackend:
     """Stands in for DiffusersBackend: same calls, numpy frames, no model."""
 
-    def __init__(self, snapshot: Path, transformer: Path | None = None):
+    def __init__(self, snapshot: Path):
         self._snapshot = snapshot
-        self._transformer = transformer or snapshot
         self.peak = 4_000_000_000
         self.calls: list[tuple] = []
 
     def snapshot(self) -> Path:
         return self._snapshot
-
-    def transformer_snapshot(self) -> Path:
-        return self._transformer
 
     def encode(self, prompt, negative_prompt, guidance, max_length):
         self.calls.append(("encode", prompt, negative_prompt, guidance, max_length))
@@ -115,21 +111,17 @@ def test_request_rules_follow_the_vae_and_patch_sizes(tmp_path):
     assert worker.load_request(path)["frames"] == 9
 
 
-DMD = {"sampler": {"kind": "dmd", "denoisingSteps": [1000, 757, 522], "shift": 5.0}, "steps": 3, "guidance": 1.0}
-
-
-def test_distilled_requests_keep_their_steps_without_cfg_and_tiles_stay_on_the_vae_grid(tmp_path):
+def test_wan_requests_keep_the_original_schedule_and_tiles_stay_on_the_vae_grid(tmp_path):
     path = tmp_path / "request.json"
-    for bad, message in (({**DMD, "steps": 4}, "3스텝"), ({**DMD, "guidance": 5.0}, "CFG"),
-                         ({**DMD, "sampler": {**DMD["sampler"], "denoisingSteps": [757, 1000, 522]}}, "줄어드는"),
-                         ({"vaeTiling": {"tile": 512, "overlap": 100}}, "32의 배수"),
+    for bad, message in (({"vaeTiling": {"tile": 512, "overlap": 100}}, "32의 배수"),
                          ({"vaeTiling": {"tile": 512, "overlap": 512}}, "overlap"),
-                         ({"transformer": {"repo": "FastVideo/FastWan"}}, "revision")):
+                         ({"sampler": {"kind": "dmd"}}, "원본 일정"),
+                         ({"transformer": {"repo": "FastVideo/FastWan", "revision": "c" * 40}}, "원본 DiT")):
         path.write_text(json.dumps(request(tmp_path, **bad)))
         with pytest.raises(SystemExit, match=message):
             worker.load_request(path)
-    path.write_text(json.dumps(request(tmp_path, **DMD, vaeTiling={"tile": 704, "overlap": 320})))
-    assert worker.load_request(path)["sampler"]["kind"] == "dmd"
+    path.write_text(json.dumps(request(tmp_path, vaeTiling={"tile": 704, "overlap": 320})))
+    assert worker.load_request(path)["vaeTiling"] == {"tile": 704, "overlap": 320}
 
 
 def test_equal_tiles_cover_the_frame_with_exactly_the_requested_overlap():
@@ -156,20 +148,6 @@ def test_a_high_watermark_brings_the_low_one_under_it():
     assert worker.mps_watermarks({}) == {}
     assert worker.mps_watermarks({"mpsHighWatermarkRatio": 1.0}) == {
         "PYTORCH_MPS_HIGH_WATERMARK_RATIO": "1.0", "PYTORCH_MPS_LOW_WATERMARK_RATIO": "0.824"}
-
-
-def test_a_borrowed_transformer_snapshot_needs_only_its_own_weights(tmp_path):
-    lent = tmp_path / "lent"
-    (lent / "transformer").mkdir(parents=True)
-    (lent / "transformer/config.json").write_text("{}")
-    assert worker.missing_weight_files(lent, ("transformer",)) == ["transformer/*.safetensors"]
-    backend = FakeBackend(fake_snapshot(tmp_path / "snapshot"), transformer=lent)
-    transformer = {"repo": "FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers", "revision": "c" * 40}
-    with pytest.raises(SystemExit, match="transformer/"):
-        worker.run(request(tmp_path, transformer=transformer), backend, writer=fake_writer)
-    assert backend.calls == []
-    # 원본 파이프라인만 쓰는 요청은 빌려 온 스냅샷을 보지 않는다.
-    worker.run(request(tmp_path), backend, writer=fake_writer)
 
 
 def test_partial_downloads_name_the_missing_weight_files(tmp_path):
@@ -270,45 +248,6 @@ except SystemExit as error:
     assert done.returncode == 0, done.stderr
     assert "'frames': 5" in done.stdout and "'width': 64" in done.stdout
     assert "REFUSED 저장한 MP4" in done.stdout
-
-
-@pytest.mark.skipif(not VIDEO_PYTHON.exists(), reason="영상 환경이 설치되지 않았다")
-def test_dmd_sampler_matches_fastvideo_wan22_schedule_and_updates():
-    import subprocess
-
-    # 기대값은 diffusers를 거치지 않고 FastVideo의 식으로 따로 계산한다:
-    # t = 1000·5s/(1+4s), s = step/1000, σ = t/1000, x0 = x − σ·v, 다음 σ로 다시 섞고 끝은 x0.
-    script = f"""
-import sys, torch
-sys.path.insert(0, {str(Path(__file__).resolve().parents[1] / 'src')!r})
-from local_assets_engine.workers.video_runner import DmdSampler
-steps = [1000, 757, 522]
-sampler = DmdSampler(steps, 5.0)
-sampler.set_timesteps(3, device="cpu")
-sigmas = [5 * (s / 1000) / (1 + 4 * (s / 1000)) for s in steps]
-assert torch.allclose(sampler.timesteps.double(), torch.tensor(sigmas, dtype=torch.float64) * 1000, atol=1e-3)
-assert [round(value, 4) for value in sampler.describe()["sigmas"]] == [round(value, 4) for value in sigmas]
-sampler.generator = torch.Generator().manual_seed(9)
-replay = torch.Generator().manual_seed(9)
-x = torch.randn(1, 4, 2, 3, 3, generator=torch.Generator().manual_seed(1))
-for index, t in enumerate(sampler.timesteps):
-    v = torch.full_like(x, 0.25 * (index + 1))
-    out = sampler.step(v, t, x, return_dict=False)[0]
-    x0 = x - sigmas[index] * v
-    if index < 2:
-        expected = (1 - sigmas[index + 1]) * x0 + sigmas[index + 1] * torch.randn(x.shape, generator=replay)
-    else:
-        expected = x0
-    assert torch.allclose(out, expected, atol=1e-5), index
-    x = out
-try:
-    sampler.set_timesteps(50)
-except ValueError:
-    print("OK")
-"""
-    done = subprocess.run([str(VIDEO_PYTHON), "-c", script], capture_output=True, text=True, timeout=120)
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.strip().endswith("OK")
 
 
 def test_in_place_frame_packing_matches_the_float_expression():

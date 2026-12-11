@@ -23,8 +23,9 @@ from PIL import Image
 
 from .. import imaging
 from ..measure import PROGRESS_PREFIX, StageFailed, is_gpu_busy, parse_progress, was_killed
-from ..paths import video_python
-from ..presets import CAMERA_PARTS, PresetError, build_prompt, find_preset, find_video_model
+from ..paths import ltx_python, video_python
+from ..presets import (CAMERA_PARTS, PresetError, build_prompt, find_preset, find_video_model, video_multiples,
+                       video_quality)
 from .base import Recipe, bool_param, float_param, int_param, seed_param
 from .image import generate_candidates, prepare_image_params, resolve_image_source
 
@@ -33,6 +34,9 @@ if TYPE_CHECKING:
     from ..runner import JobContext
 
 WORKER = Path(__file__).resolve().parents[1] / "workers" / "video_runner.py"
+LTX_WORKER = Path(__file__).resolve().parents[1] / "workers" / "ltx_runner.py"
+# 증류 모델의 정해진 일정. dfr: LTX-2.5 절반 해상도 8스텝 + 디테일 3스텝.
+FIXED_SAMPLERS = ("dfr",)
 MAX_TEXT = 2000
 DEFAULT_PRESET = "video-cinematic"
 
@@ -79,19 +83,24 @@ def build_video_prompt(subject: str, motion: str, camera: str, style: str) -> st
 def prepare_video_params(params: dict[str, Any], presets: dict[str, Any], *, portrait: bool = False) -> dict[str, Any]:
     """Size, length and sampler settings. Defaults are the model config's values."""
     model = find_video_model(presets, params.get("videoModel"))
+    quality = video_quality(model, text_param(params, "videoQuality") or None)
+    # width·height는 장면 크기다. 최종 단계는 같은 장면을 2배 해상도로 마무리한다(LTX spatialUpscalings 2).
+    scale = int(quality["spatialUpscalings"]) if quality else 1
     default_width, default_height = (model["height"], model["width"]) if portrait else (model["width"], model["height"])
+    size_multiple, frame_multiple = video_multiples(model)
     width = int_param(params, "width", default_width, 256, 2048)
     height = int_param(params, "height", default_height, 256, 2048)
-    # VAE 16배 × 패치 2라 32의 배수만 그대로 쓴다. 파이프라인이 몰래 줄이지 않게 여기서 내린다.
-    width, height = width - width % 32, height - height % 32
+    # Wan은 VAE 16배 × 패치 2라 32의 배수, LTX DFR은 1단계가 절반 해상도라 64의 배수만 그대로 쓴다.
+    # 파이프라인이 몰래 줄이지 않게 여기서 내린다.
+    width, height = width - width % size_multiple, height - height % size_multiple
     if width * height > model["maxPixels"]:
         raise PresetError(f"가로×세로는 {model['maxPixels']:,}픽셀({model['width']}×{model['height']}) 이하여야 합니다.")
-    frames = int_param(params, "frames", model["frames"], 5, model["maxFrames"])
-    frames -= (frames - 1) % 4
+    frames = int_param(params, "frames", model["frames"], frame_multiple + 1, model["maxFrames"])
+    frames -= (frames - 1) % frame_multiple
     steps = int_param(params, "steps", model["steps"], 1, 100)
     guidance = float_param(params, "guidance", model["guidance"], 1.0, 20.0)
     negative = text_param(params, "negativePrompt") if "negativePrompt" in params else model.get("negativePrompt", "")
-    if (model.get("sampler") or {}).get("kind") == "dmd" and (
+    if (model.get("sampler") or {}).get("kind") in FIXED_SAMPLERS and (
             (steps, guidance) != (model["steps"], model["guidance"]) or negative):
         # 증류 모델은 정해진 스텝에서만 배웠고 CFG 없이 돈다. 다른 값을 조용히 무시하지 않고 거절한다.
         raise PresetError(f"{model['label']}은 {model['steps']}스텝·CFG 없음으로 고정입니다. "
@@ -100,8 +109,9 @@ def prepare_video_params(params: dict[str, Any], presets: dict[str, Any], *, por
         "videoModel": model["id"],
         # 요청이 대기하는 동안 설정 파일이 바뀌어도 고른 조건으로 실행한다.
         "videoModelConfig": deepcopy(model),
-        "width": width, "height": height, "frames": frames, "fps": model["fps"],
-        "seconds": round(frames / model["fps"], 2),
+        "videoQuality": quality["id"] if quality else None, "spatialUpscalings": scale,
+        "width": width, "height": height, "outputWidth": width * scale, "outputHeight": height * scale,
+        "frames": frames, "fps": model["fps"], "seconds": round(frames / model["fps"], 2),
         "steps": steps, "guidance": guidance, "negativePrompt": negative,
     }
 
@@ -142,10 +152,12 @@ def explain_video_failure(failure: StageFailed) -> str:
 
 def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
               concept_asset_id: str | None = None) -> dict[str, Any]:
-    python = video_python()
-    if not python.exists():
-        raise RuntimeError("영상 엔진이 설치되지 않았습니다. docs/SETUP.md의 scripts/setup_video.sh를 실행하세요.")
     model = p["videoModelConfig"]
+    ltx = model.get("runtime") == "ltx-2"
+    python = ltx_python() if ltx else video_python()
+    if not python.exists():
+        script = "scripts/setup_ltx.sh" if ltx else "scripts/setup_video.sh"
+        raise RuntimeError(f"영상 엔진이 설치되지 않았습니다. docs/SETUP.md의 {script}를 실행하세요.")
     video_dir = ctx.dir / "video"
     video_dir.mkdir(exist_ok=True)
     input_path, crop = None, None
@@ -154,35 +166,48 @@ def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
         with Image.open(image) as source:
             framed, crop = imaging.cover(source, p["width"], p["height"])
         framed.save(input_path)
+    # 첫 프레임은 장면 크기로 맞춘다. 최종 단계도 미리보기와 같은 그림을 받아야 1·2단계가 같은 장면이 된다.
+    output_width, output_height = p.get("outputWidth", p["width"]), p.get("outputHeight", p["height"])
     request = {
         "mode": "i2v" if input_path else "t2v",
         "repo": model["repo"], "revision": model["revision"],
-        "dtype": model.get("dtype"), "vaeDtype": model.get("vaeDtype"),
-        "prompt": p["videoPrompt"], "negativePrompt": p["negativePrompt"],
-        "image": str(input_path) if input_path else None,
-        "width": p["width"], "height": p["height"], "frames": p["frames"], "fps": p["fps"],
-        "steps": p["steps"], "guidance": p["guidance"], "seed": p["videoSeed"],
-        "maxSequenceLength": model.get("maxSequenceLength", 512), "encode": model.get("encode", {}),
-        "transformer": model.get("transformer"), "sampler": model.get("sampler"),
-        "vaeTiling": model.get("vaeTiling"), "mpsHighWatermarkRatio": model.get("mpsHighWatermarkRatio"),
+        "prompt": p["videoPrompt"], "image": str(input_path) if input_path else None,
+        "width": output_width, "height": output_height, "frames": p["frames"], "fps": p["fps"],
+        "seed": p["videoSeed"], "sampler": model.get("sampler"), "encode": model.get("encode", {}),
         "outputDir": str(video_dir), "result": str(video_dir / "result.json"),
     }
+    size = f"{output_width}×{output_height} · {p['frames']}프레임 · {p['steps']}스텝"
+    if ltx:
+        quality = video_quality(model, p.get("videoQuality"))
+        size += f" · {quality['label']}"
+        request.update(files=model["files"], detailingLora=model["detailingLora"],
+                       spatialUpscalings=int(quality["spatialUpscalings"]))
+        # 공식 DFR 파이프라인은 모델을 차례로 올리고 내리며 복원까지 한 번에 한다. 한 측정 단계다.
+        worker = LTX_WORKER
+        stages = (("video", f"영상 생성 ({model['label']})", None, size),)
+    else:
+        request.update(
+            dtype=model.get("dtype"), vaeDtype=model.get("vaeDtype"), negativePrompt=p["negativePrompt"],
+            steps=p["steps"], guidance=p["guidance"],
+            maxSequenceLength=model.get("maxSequenceLength", 512),
+            vaeTiling=model.get("vaeTiling"), mpsHighWatermarkRatio=model.get("mpsHighWatermarkRatio"))
+        worker = WORKER
+        # 복원은 새 프로세스에서 한다. 같은 프로세스에서 DiT를 내려도 MPS 메모리 약 8.5GiB가 남아
+        # VAE가 다시 쓰지 못했다. 단계마다 시간·최대 메모리가 따로 남는다.
+        stages = (
+            ("video", f"영상 생성 ({model['label']})", "denoise", size),
+            ("video-decode", f"프레임 복원 ({model['label']})", "decode",
+             f"{model['vaeTiling']['tile']}px 타일·겹침 {model['vaeTiling']['overlap']}px" if model.get("vaeTiling")
+             else "통째 복원"),
+        )
     request_path = video_dir / "request.json"
     request_path.write_text(json.dumps(request, ensure_ascii=False, indent=2), "utf-8")
-    # 복원은 새 프로세스에서 한다. 같은 프로세스에서 DiT를 내려도 MPS 메모리 약 8.5GiB가 남아
-    # VAE가 다시 쓰지 못했다. 단계마다 시간·최대 메모리가 따로 남는다.
-    for name, label, phase, detail in (
-        ("video", f"영상 생성 ({model['label']})", "denoise",
-         f"{p['width']}×{p['height']} · {p['frames']}프레임 · {p['steps']}스텝"),
-        ("video-decode", f"프레임 복원 ({model['label']})", "decode",
-         f"{model['vaeTiling']['tile']}px 타일·겹침 {model['vaeTiling']['overlap']}px" if model.get("vaeTiling")
-         else "통째 복원"),
-    ):
+    for name, label, phase, detail in stages:
         with ctx.stage(name, label) as stage:
             stage.progress(0, detail, force=True)
             try:
-                stage.run([python, WORKER, "--request", request_path, "--phase", phase], cwd=video_dir,
-                          interpret=video_progress, retries=1)
+                stage.run([python, worker, "--request", request_path, *(["--phase", phase] if phase else [])],
+                          cwd=video_dir, interpret=video_progress, retries=1)
             except StageFailed as failure:
                 raise RuntimeError(explain_video_failure(failure)) from failure
 
@@ -194,8 +219,11 @@ def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
             "model": p["videoModel"], "repo": model["repo"], "revision": model["revision"],
             "mode": result["mode"], "pipeline": result["model"].get("pipeline"),
             "scheduler": result["model"].get("scheduler"), "flowShift": result["model"].get("flowShift"),
-            "transformer": result["model"].get("transformer"), "sampler": result["model"].get("sampler"),
-            "vaeTiling": result["model"].get("vaeTiling"),
+            "sampler": result["model"].get("sampler"),
+            "vaeTiling": result["model"].get("vaeTiling"), "runtime": model.get("runtime", "diffusers"),
+            "detailingLora": result["model"].get("detailingLora"), "audio": result.get("audio"),
+            "videoQuality": p.get("videoQuality"), "spatialUpscalings": result["model"].get("spatialUpscalings"),
+            "sceneWidth": p["width"], "sceneHeight": p["height"],
             # 파이프라인이 실제로 받은 문장. 다음 요청의 videoPrompt로 고쳐 보낼 수 있다.
             "prompt": sent["prompt"], "negativePrompt": sent["negativePrompt"],
             "promptEdited": p["videoPromptEdited"], "promptParts": p["videoPromptParts"], "camera": p["camera"],
