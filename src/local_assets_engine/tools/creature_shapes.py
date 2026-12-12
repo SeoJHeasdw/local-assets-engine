@@ -696,16 +696,19 @@ CREATURES: dict[str, Callable[[], Spec]] = {
 # ---------------------------------------------------------------- player
 
 # T-pose skeleton (Unity Humanoid names). head, tail, parent.
+# Unity's Humanoid auto-map takes all 22 bones only with two chest bones: with one, Chest and UpperChest land on
+# the same joint and neither maps (Unity 6000.7, 2026-12-12).
 PLAYER_BONES: dict[str, tuple[tuple, tuple, str]] = {
     "Hips": ((0, 0, 0.93), (0, 0, 1.03), ""),
     "Spine": ((0, 0, 1.03), (0, 0, 1.18), "Hips"),
-    "Chest": ((0, 0, 1.18), (0, 0, 1.36), "Spine"),
-    "Neck": ((0, 0, 1.36), (0, 0, 1.465), "Chest"),
+    "Chest": ((0, 0, 1.18), (0, 0, 1.27), "Spine"),
+    "UpperChest": ((0, 0, 1.27), (0, 0, 1.36), "Chest"),
+    "Neck": ((0, 0, 1.36), (0, 0, 1.465), "UpperChest"),
     "Head": ((0, 0, 1.465), (0, 0, 1.7), "Neck"),
 }
 for _side, _s in (("Left", 1), ("Right", -1)):
     PLAYER_BONES.update({
-        f"{_side}Shoulder": ((_s * 0.035, 0, 1.36), (_s * 0.17, 0, 1.4), "Chest"),
+        f"{_side}Shoulder": ((_s * 0.035, 0, 1.36), (_s * 0.17, 0, 1.4), "UpperChest"),
         f"{_side}UpperArm": ((_s * 0.17, 0, 1.4), (_s * 0.455, 0, 1.4), f"{_side}Shoulder"),
         f"{_side}LowerArm": ((_s * 0.455, 0, 1.4), (_s * 0.715, 0, 1.4), f"{_side}UpperArm"),
         f"{_side}Hand": ((_s * 0.715, 0, 1.4), (_s * 0.83, 0, 1.4), f"{_side}LowerArm"),
@@ -716,6 +719,44 @@ for _side, _s in (("Left", 1), ("Right", -1)):
     })
 
 PLAYER_OUTFITS = {"a": "#4f7fbf", "b": "#c4574c", "c": "#5c9b54", "d": "#d6a537"}
+
+
+def player_weight_splits(p: Array) -> list[tuple[str, str, Array]]:
+    """Share of each vertex's weight a bone hands to a child that carries no SDF part (Blender coordinates).
+
+    Unity's Humanoid auto-map skips bones without skin weight. The upper torso goes to UpperChest, the top of
+    the shoulders to the shoulder bones and the boot fronts to the toes. Order matters: UpperChest hands on
+    what it got from Chest.
+    """
+    x, y, z = p[:, 0], p[:, 1], p[:, 2]
+    splits = [("Chest", "UpperChest", smoothstep(1.24, 1.30, z))]
+    for side, s in (("Left", 1), ("Right", -1)):
+        splits.append(("UpperChest", f"{side}Shoulder", smoothstep(0.07, 0.11, s * x) * smoothstep(1.30, 1.34, z)))
+        splits.append((f"{side}Foot", f"{side}Toes", smoothstep(0.095, 0.115, -y)))
+    return splits
+
+
+def split_player_weights(w: Array, p: Array, limit: int = 4, floor: float = 0.01) -> Array:
+    """Hand weight to the unposed children of player_weight_splits without changing any current pose.
+
+    w: (vertices, PLAYER_BONES) with at most `limit` entries above `floor` per row. No take rotates these
+    children against their parents, so moving weight between the two leaves every pose as it was. Where a
+    split would add an influence past `limit`, or leave a share at or under `floor` (dropped on export),
+    the whole share goes to the side with the larger part instead.
+    """
+    bones = list(PLAYER_BONES)
+    w = w.copy()
+    for src, dst, f in player_weight_splits(p):
+        i, j = bones.index(src), bones.index(dst)
+        moved = w[:, i] * f
+        kept = w[:, i] - moved
+        count = ((w > floor).sum(axis=1) - (w[:, i] > floor) - (w[:, j] > floor)
+                 + (kept > floor) + (w[:, j] + moved > floor))
+        snap = (count > limit) | (kept <= floor) | (moved <= floor)
+        moved = np.where(snap, np.where(f >= 0.5, w[:, i], 0.0), moved)
+        w[:, i] -= moved
+        w[:, j] += moved
+    return w
 
 
 def player() -> Spec:

@@ -17,7 +17,7 @@
 | 기본 3D Pixal3D 코드·NAF·가중치(약 24GB), 선택 화각 추정 MoGe-1(코드 사본·가중치 약 1.2GB) | 설치됨 (2026-12-12). TRELLIS.2 엔진 다음에 `scripts/setup_pixal3d.sh` |
 | 기본 2D FLUX 3 Image Klein 게이트 동의와 가중치(약 40GB) | 완료 (2026-12-12). 아래 4단계 |
 | 선택 영상 Wan2.2 TI2V 5B 환경 `engines/video`와 가중치(34.2GB) | 없음. 아래 6단계 |
-| 건축·지형·바위·나무 CC0 재질과 스캔(약 580MB) | 없음. `.venv/bin/python -m local_assets_engine.materials fetch` |
+| 건축·지형·바위·나무 CC0 재질과 스캔(565MB) | 받음 (2026-12-12). `.venv/bin/python -m local_assets_engine.materials fetch` |
 | gltfpack | 없음. `npm i -g gltfpack` |
 | Xcode 27.2와 Metal Toolchain | 설치됨 (2026-12-12). 2단계 |
 

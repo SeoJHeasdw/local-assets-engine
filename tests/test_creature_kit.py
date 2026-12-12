@@ -48,6 +48,39 @@ def test_player_parts_name_humanoid_bones():
         assert parent == "" or parent in bones
 
 
+def test_player_skeleton_has_two_chest_bones_for_humanoid_auto_map():
+    bones = shapes.PLAYER_BONES
+    assert bones["UpperChest"][2] == "Chest"
+    assert bones["Neck"][2] == "UpperChest"
+    assert bones["LeftShoulder"][2] == bones["RightShoulder"][2] == "UpperChest"
+    assert bones["Chest"][1] == bones["UpperChest"][0]
+
+
+def test_player_weight_splits_feed_the_unposed_bones_and_keep_each_family():
+    names = list(shapes.PLAYER_BONES)
+    col = names.index
+    p = np.array([
+        [0.13, 0.0, 1.38],     # top of the left shoulder
+        [0.098, -0.15, 0.03],  # left boot front
+        [0.0, -0.13, 1.20],    # middle of the chest
+        [-0.13, 0.0, 1.38],    # right shoulder, already at four influences
+    ])
+    w = np.zeros((len(p), len(names)))
+    w[0, col("Chest")] = 1.0
+    w[1, col("LeftFoot")] = 1.0
+    w[2, col("Chest")] = 1.0
+    w[3, [col("Chest"), col("RightUpperArm"), col("Neck"), col("Spine")]] = [0.55, 0.25, 0.12, 0.08]
+    out = shapes.split_player_weights(w, p)
+    assert out[0, col("LeftShoulder")] > 0.9
+    assert out[1, col("LeftToes")] == 1.0
+    assert out[2, col("Chest")] == 1.0
+    assert ((out > 0.01).sum(axis=1) <= 4).all()
+    torso = [col(n) for n in ("Chest", "UpperChest", "LeftShoulder", "RightShoulder")]
+    assert np.allclose(out[:, torso].sum(axis=1), w[:, torso].sum(axis=1))
+    assert np.allclose(out.sum(axis=1), 1.0)
+    assert out[3, col("RightUpperArm")] == 0.25 and out[3, col("Spine")] == 0.08
+
+
 def test_surface_colours_are_linear_and_bounded():
     spec = shapes.lumbo()
     points = np.array([[0.0, -0.3, 0.3], [0.0, 0.0, 0.67], [0.0, 0.35, 0.45]])

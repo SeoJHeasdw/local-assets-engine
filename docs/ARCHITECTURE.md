@@ -491,8 +491,11 @@ GLB +Z). 사진처럼 비스듬히 누운 도구·무기에 쓴다. 세운 뒤�
 고해상 마칭 큐브 메시(재질 역할 색·매끄러움·금속성·세부 정점색, 중간 크기 기복) → 감축·UV → Cycles 굽기
 (색·매끄러움·금속성은 방출, 노멀은 접선 공간, AO) → 몸 칸 0, 눈 칸 1, 발광 칸 2로 합치기 → LOD1(45%).
 맵은 maxmax 계약 `T_<이름>_basecolor`·`_normal`(OpenGL)·`_metallicsmoothness`(R 금속, G AO, A 매끄러움)다.
-플레이어는 Unity Humanoid 이름의 T자세 뼈대에 SDF 부품별 거리로 가중치를 주고 `Idle`·`Walk`·`Run`·`Swing`·
+플레이어는 Unity Humanoid 이름의 T자세 뼈대 22개에 SDF 부품별 거리로 가중치를 주고 `Idle`·`Walk`·`Run`·`Swing`·
 `CrouchIdle`·`CrouchWalk`와 이름순 첫 테이크 `0_TPose`를 굽는다(Unity는 첫 테이크로 기본 자세를 정한다).
+Unity 자동 매핑은 가중치 없는 뼈를 건너뛰고, 가슴 뼈가 하나면 Chest·UpperChest를 같은 관절에 놓아 둘 다 버린다.
+그래서 가슴 뼈는 `Chest`·`UpperChest` 둘이고, 부품이 없는 `UpperChest`·어깨·발가락은 부모 가중치의 일부를 받는다
+(`split_player_weights`: 정점당 4개 이하, 부모와 자식이 함께 움직이는 지금 테이크의 변형은 그대로).
 작업복은 회색 영역 마스크로 색 맵 4장(`T_player_<a~d>_basecolor`)을 만든다. 크리처는 Blender −Y를 보고 만들어
 Unity 기본 가져오기에서 +Z가 앞이다(눈 위치로 확인). 원점은 바닥 가운데다. 산출물은
 `creatures/<id>/`의 FBX·GLB·PNG·`preview.png`·`piece.json`·`piece.blend`와 `creatures.json`·`lineup*.png`이다.

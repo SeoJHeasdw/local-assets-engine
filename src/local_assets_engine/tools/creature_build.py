@@ -23,7 +23,7 @@ from skimage.measure import marching_cubes
 
 from . import progress_line
 from .creature_shapes import (DETAIL_KINDS, PIECES, PLAYER_BONES, PLAYER_OUTFITS, Spec, hex_color, raycast_front,
-                              relief, sample_grid, sdf_normal, srgb_to_linear, surface)
+                              relief, sample_grid, sdf_normal, split_player_weights, srgb_to_linear, surface)
 
 SLOTS = ("Body", "Eye", "Glow")
 FPS = 30
@@ -578,11 +578,12 @@ def skin(spec: Spec, obj, rig, part_vertex, part_bones) -> None:
     order = np.argsort(-w, axis=1)[:, :4]
     top = np.take_along_axis(w, order, axis=1)
     top /= top.sum(axis=1, keepdims=True)
+    w = np.zeros_like(w)
+    np.put_along_axis(w, order, top, axis=1)
+    w = split_player_weights(w, p, limit=4, floor=0.01)
     groups = {name: obj.vertex_groups.new(name=name) for name in bones}
-    for vi in range(len(p)):
-        for k in range(4):
-            if top[vi, k] > 0.01:
-                groups[bones[order[vi, k]]].add([vi], float(top[vi, k]), "REPLACE")
+    for vi, bi in zip(*np.nonzero(w > 0.01)):
+        groups[bones[bi]].add([int(vi)], float(w[vi, bi]), "REPLACE")
     obj.parent = rig
     mod = obj.modifiers.new("Rig", "ARMATURE")
     mod.object = rig
