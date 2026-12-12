@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from ..presets import CAMERA_PARTS, image_models, video_models
+from ..presets import CAMERA_PARTS, default_mesh_model_id, image_models, mesh_models, video_models
 from ..uploads import ID_PATTERN as UPLOAD_ID
 from . import building_kit, creature_kit, edit_asset, game_asset, image, market_kit, previz, scan_mesh, selftest, terrain_texture, tree, video
 from .base import MAX_SEED
@@ -108,9 +108,18 @@ def _mesh_outputs(presets: dict[str, Any]) -> Schema:
 
 
 def _mesh_inputs(presets: dict[str, Any]) -> Schema:
-    mesh = presets["mesh"]
+    models = mesh_models(presets)
+    pipeline_types = list(dict.fromkeys(kind for model in models for kind in model["pipelineTypes"]))
+    camera = [model for model in models if "fovDegrees" in model.get("defaults", {})]
     return {
-        "pipelineType": _choice(mesh["pipelineTypes"], mesh["defaults"]["pipelineType"]),
+        "meshModel": _choice([model.get("id", "trellis2") for model in models], default_mesh_model_id(presets)),
+        "pipelineType": _choice(pipeline_types, description=(
+            "모델마다 고를 수 있는 값이 다르다. 비우면 모델의 기본값(" + ", ".join(
+                f"{model.get('id', 'trellis2')} {model['defaults']['pipelineType']}" for model in models) + ")")),
+        **({"fovDegrees": _number(0.0 if camera[0].get("cameraEstimator") else 1.0, 120.0, description=(
+            "입력 그림의 수평 화각(도). Pixal3D만 쓴다. "
+            + ("0은 MoGe-1로 추정. " if camera[0].get("cameraEstimator") else "")
+            + f"비우면 {camera[0]['defaults']['fovDegrees']:g}"))} if camera else {}),
         "meshSeed": _integer(0, MAX_SEED - 1, description="비우면 엔진이 무작위로 정해 기록한다"),
         **_mesh_outputs(presets),
     }

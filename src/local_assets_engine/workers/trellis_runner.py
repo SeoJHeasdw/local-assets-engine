@@ -65,6 +65,34 @@ def install_model_pins(pins, hub):
     return provenance
 
 
+def dinov3_compat(model_class):
+    """Names TRELLIS.2 and Pixal3D read on DINOv3, across transformers versions.
+
+    transformers 5 moved the blocks from ``layer`` to ``model.layer`` and later renamed
+    ``rope_embeddings`` to ``rotary_emb`` (same call, same output). The weights load the same
+    either way. Each alias reads whichever submodule exists, so older versions are unaffected.
+    """
+    if getattr(model_class, "__local_assets_compat__", False):
+        return
+
+    def submodule(*paths):
+        def get(self):
+            for path in paths:
+                node = self
+                for part in path.split("."):
+                    node = getattr(node, "_modules", {}).get(part)
+                    if node is None:
+                        break
+                if node is not None:
+                    return node
+            raise AttributeError(f"DINOv3 has none of {paths}")
+        return property(get)
+
+    model_class.rope_embeddings = submodule("rope_embeddings", "rotary_emb")
+    model_class.layer = submodule("layer", "model.layer")
+    model_class.__local_assets_compat__ = True
+
+
 def bind_checkpoint_loader(models, snapshot, main_repo, provenance):
     """Record local checkpoints and retain failures masked by upstream fallback."""
     snapshot = Path(snapshot)
@@ -159,6 +187,7 @@ def main() -> None:
         keywords.update(revision=pins[str(name)], local_files_only=True)
         return original_dino(name, *positional, **keywords)
     DINOv3ViTModel.from_pretrained = pinned_dino
+    dinov3_compat(DINOv3ViTModel)
     # 대체 경로만 보정한다. Metal 경로의 UV와 좌표축을 두 번 바꾸면 안 된다.
     # 보정 로드 실패를 무시하면 깨진 GLB를 성공으로 기록하므로 여기서 실패시킨다.
     import texture_bake

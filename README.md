@@ -37,7 +37,7 @@ npm run bench     # 단계별 소요 시간, 최대 메모리, 기기 스왑 최
 | `text-to-video` | 설명 → 컨셉 이미지(첫 프레임) → LTX-2.5 DFR(미리보기 1080p, 최종 2배) | 소리가 든 5초 MP4, 첫·가운데·끝 프레임 |
 | `image-to-video` | 고른 이미지(첫 프레임) → LTX-2.5 DFR(미리보기 1080p, 최종 2배) | 소리가 든 5초 MP4, 첫·가운데·끝 프레임 |
 
-이미지 기본 모델은 FLUX.2 klein 4B(선택: Z-Image Turbo), 배경 제거는 BiRefNet, 3D는 TRELLIS.2 Mac 포트, 프리비즈
+이미지 기본 모델은 FLUX 3 Image Klein bf16(선택: FLUX.2 klein 4B, Z-Image Turbo), 배경 제거는 BiRefNet, 3D는 Pixal3D 1024 cascade(TRELLIS.2 Mac 포트 위, 선택: TRELLIS.2), 프리비즈
 스케치는 Blender EEVEE, 영상은 LTX-2.5 22B(Lightricks 공식 DFR·MPS, 선택: Wan2.2 TI2V 5B)다. 종류 프리셋(아이템 아이콘, 캐릭터 스프라이트, 픽셀 아트, UI 요소,
 배경, 3D 소품)과 샷 프리셋(게임 트레일러), 프리비즈 대역(사람, 승용차, 벽, 건물), 모델·기본값은
 `config/presets.json`에서 고친다.

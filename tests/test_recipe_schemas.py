@@ -40,6 +40,11 @@ CONTEXT = {
     ("edit-asset", ("plan", "frame", "crop", "x")): [(("plan", "frame", "crop", "w"), 0.01)],
     ("edit-asset", ("plan", "frame", "crop", "y")): [(("plan", "frame", "crop", "h"), 0.01)],
 }
+# 값마다 맞는 맥락이 다른 선택지. pipelineType은 3D 모델마다 고를 수 있는 해상도가 다르다(기본 Pixal3D 밖의 값은 TRELLIS.2).
+VALUE_CONTEXT = {
+    (recipe, ("pipelineType",)): {kind: [(("meshModel",), "trellis2")] for kind in ("512", "1024")}
+    for recipe in ("image-to-3d", "text-to-3d")
+}
 # 레이어 종류를 바꾸면 그 종류의 필수 값이 따라 바뀐다. 모르는 종류를 거절하는지만 본다.
 DISCRIMINATORS = {("edit-asset", ("plan", "layers", ITEM, "type"))}
 # 검증이 모르는 값을 거절하지 않고 기본값으로 읽는 선택지. 스키마가 더 좁다.
@@ -188,9 +193,10 @@ def probes(node):
     return good, bad
 
 
-def with_context(recipe_id, path, base):
-    for other, value in CONTEXT.get((recipe_id, path), []):
-        base = next(edited(base, other, lambda _old: value), base)
+def with_context(recipe_id, path, base, value=None):
+    context = CONTEXT.get((recipe_id, path), []) + VALUE_CONTEXT.get((recipe_id, path), {}).get(value, [])
+    for other, setting in context:
+        base = next(edited(base, other, lambda _old: setting), base)
     return base
 
 
@@ -236,7 +242,8 @@ def test_schema_limits_are_the_limits_prepare_enforces(recipe_id, world):
             bad = []
         starts = [with_context(recipe_id, path, base) for base in bases[recipe_id]]
         for value in good:
-            tried = [params for start in starts for params in edited(start, path, lambda _old: value)]
+            tried = [params for base in bases[recipe_id]
+                     for params in edited(with_context(recipe_id, path, base, value), path, lambda _old: value)]
             assert tried, f"{recipe_id} {path}: 기준 입력에 이 값이 놓일 자리가 없다"
             refused = [params for params in tried if not accepted(recipe_id, params, world)]
             assert not refused, f"{recipe_id} {path}={value!r:.40}: 스키마는 받는데 검증이 거절한다"

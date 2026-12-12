@@ -14,11 +14,11 @@ from pathlib import Path
 from typing import Any
 
 from .paths import (
-    MODEL_VIEWER_JS, child_env, engine_bin, find_tool, ltx_python, trellis_generate_script, trellis_python,
-    video_python, xatlas_library,
+    MODEL_VIEWER_JS, MOGE_DIR, NAF_DIR, PIXAL3D_DIR, UTILS3D_MOGE_DIR, child_env, engine_bin, find_tool, ltx_python,
+    trellis_generate_script, trellis_python, video_python, xatlas_library,
 )
 from .materials import missing as missing_materials
-from .presets import image_models, load_presets, video_models
+from .presets import default_mesh_model_id, image_models, load_presets, video_models
 from .workers import ltx_runner
 from .workers.video_runner import missing_weight_files
 from .workers.model_cache import json_file, valid_safetensors, weight_files_missing
@@ -90,7 +90,7 @@ def is_cached(repo: str, revision: str | None = None) -> bool:
 
 
 def snapshot_entrypoint_complete(repo: str, snapshot: Path) -> bool:
-    if repo == "microsoft/TRELLIS.2-4B":
+    if repo in ("microsoft/TRELLIS.2-4B", "TencentARC/Pixal3D"):  # same pipeline.json layout
         pipeline = json_file(snapshot / "pipeline.json")
         args = pipeline.get("args") if pipeline else None
         declared = args.get("models") if isinstance(args, dict) else None
@@ -168,11 +168,34 @@ def report_in_subprocess(*, deep: bool) -> dict[str, Any]:
     return report
 
 
+XCODE_DEVELOPER = Path("/Applications/Xcode.app/Contents/Developer")
+
+
 def _metal_compiler() -> bool:
+    """The Metal compiler runs (the toolchain is a separate Xcode component). Like
+    scripts/setup_trellis.sh, an installed Xcode counts even if xcode-select points elsewhere."""
+    environments = [None] + ([{**os.environ, "DEVELOPER_DIR": str(XCODE_DEVELOPER)}] if XCODE_DEVELOPER.is_dir() else [])
+    for env in environments:
+        try:
+            if subprocess.run(["xcrun", "metal", "--version"], capture_output=True, timeout=20, env=env).returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    return False
+
+
+def _git_head(path: Path) -> str | None:
     try:
-        return subprocess.run(["xcrun", "-f", "metal"], capture_output=True, timeout=10).returncode == 0
+        result = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def build_report(*, deep: bool = True) -> dict[str, Any]:
@@ -187,13 +210,13 @@ def build_report(*, deep: bool = True) -> dict[str, Any]:
         detail=platform.machine())
     add("imageCli", f"{image_model['label']} 실행기 (mflux)", engine_bin(image_model["command"]).exists(),
         hint="uv sync")
-    ok, detail = cached_weights(image_model["repo"])
+    ok, detail = cached_weights(image_model["repo"], image_model.get("revision"))
     add("imageWeights", f"{image_model['label']} 가중치", ok, detail=detail, required=False,
         hint="첫 2D 생성 때 자동으로 내려받습니다.")
     for model in image_models(presets)[1:]:
         add(f"imageCli:{model['id']}", f"{model['label']} 실행기 (선택)", engine_bin(model["command"]).exists(),
             required=False, hint="uv sync")
-        ok, detail = cached_weights(model["repo"])
+        ok, detail = cached_weights(model["repo"], model.get("revision"))
         add(f"imageWeights:{model['id']}", f"{model['label']} 가중치 (선택)", ok, detail=detail,
             required=False, hint=f"선택하면 첫 생성 때 내려받습니다: {model['repo']}")
     ok, detail = cached_weights(background["repo"], background["revision"])
@@ -204,8 +227,9 @@ def build_report(*, deep: bool = True) -> dict[str, Any]:
         hint="npm i -g gltfpack")
     add("trellisEngine", "TRELLIS.2 Mac 엔진", trellis_python().exists() and trellis_generate_script().exists(),
         hint="scripts/setup_trellis.sh")
+    default_mesh = default_mesh_model_id(presets)
     ok, detail = cached_weights(mesh["repo"], mesh["revision"])
-    add("trellisWeights", "TRELLIS.2 가중치", ok, detail=detail, required=False,
+    add("trellisWeights", "TRELLIS.2 가중치" + ("" if default_mesh == mesh["id"] else " (선택)"), ok, detail=detail, required=False,
         hint=f"hf download {mesh['repo']}")
     add("hfLogin", "Hugging Face 로그인", _hf_logged_in(), hint="hf auth login (docs/SETUP.md 1단계)")
     ok, detail = cached_weights(DINOV3_REPO, mesh["dependencies"][DINOV3_REPO])
@@ -214,6 +238,26 @@ def build_report(*, deep: bool = True) -> dict[str, Any]:
     ok, detail = cached_weights("microsoft/TRELLIS-image-large", mesh["dependencies"]["microsoft/TRELLIS-image-large"])
     add("trellisDecoder", "TRELLIS sparse decoder 고정 가중치", ok, detail=detail,
         hint="docs/SETUP.md의 고정 커밋 가중치 준비")
+    for model in presets.get("meshModels", []):
+        code, naf = model["code"], model["naf"]
+        default = model["id"] == default_mesh
+        optional = "" if default else " (선택)"
+        weights = NAF_DIR / "weights" / "naf_release.pth"
+        clones = all(_git_head(path) == commit for path, commit in ((PIXAL3D_DIR, code["commit"]), (NAF_DIR, naf["commit"])))
+        add(f"meshEngine:{model['id']}", f"{model['label']} 코드·NAF{optional}",
+            clones and weights.is_file() and _sha256(weights) == naf["weightsSha256"], required=default,
+            hint="scripts/setup_pixal3d.sh (TRELLIS 환경을 같이 쓴다)")
+        ok, detail = cached_weights(model["repo"], model["revision"])
+        add(f"meshWeights:{model['id']}", f"{model['label']} 가중치{optional}", ok, detail=detail, required=False,
+            hint="scripts/setup_pixal3d.sh (단일 이미지 가중치 약 24GB)")
+        if estimator := model.get("cameraEstimator"):
+            # MoGe-1 ships one torch checkpoint (model.pt), not safetensors.
+            checkpoint = repo_folder(estimator["repo"]) / "snapshots" / estimator["revision"] / "model.pt"
+            clones = all(_git_head(path) == pin["commit"] for path, pin in
+                         ((MOGE_DIR, estimator["code"]), (UTILS3D_MOGE_DIR, estimator["utils3d"])))
+            add(f"cameraEstimator:{model['id']}", f"{model['label']} 화각 추정 MoGe-1 (선택, fovDegrees 0)",
+                checkpoint.is_file() and clones, required=False,
+                detail="" if clones else "코드 사본 없음", hint="scripts/setup_pixal3d.sh (코드와 가중치 약 1.2GB)")
     add("metalCompiler", "Xcode Metal 컴파일러", _metal_compiler(), required=False,
         hint="docs/SETUP.md 2단계")
     gone = missing_materials(presets)

@@ -12,12 +12,14 @@
 | 엔진 Python 환경(`uv sync --frozen`), 앱 의존성(`npm ci`) | 설치됨 (2026-12-11) |
 | Hugging Face 로그인, LTX-2.5·디테일 LoRA 게이트 동의 | 완료 (2026-12-11). DINOv3 승인은 계정에 남는다 |
 | 기본 영상 LTX-2.5 환경 `engines/ltx-2`와 가중치(약 72GB) | 설치됨 (2026-12-11). 아래 5단계 |
-| FLUX.2 klein 4B, BiRefNet 가중치 | 없음. 첫 2D 생성·배경 제거 때 자동으로 받는다 |
-| TRELLIS.2 Mac 엔진·가중치, CPU 표면·PBR 도구, xatlas 병합 수정 빌드 | 없음. `scripts/setup_trellis.sh`(xatlas 포함)와 3단계 |
+| 선택 2D FLUX.2 klein 4B, BiRefNet 가중치 | 받음 (2026-12-12). 없으면 첫 2D 생성·배경 제거 때 자동으로 받는다 |
+| TRELLIS.2 Mac 엔진·가중치, CPU 표면·PBR 도구, xatlas 병합 수정 빌드 | 설치됨 (2026-12-12). `scripts/setup_trellis.sh`(xatlas 포함)와 3단계 |
+| 기본 3D Pixal3D 코드·NAF·가중치(약 24GB), 선택 화각 추정 MoGe-1(코드 사본·가중치 약 1.2GB) | 설치됨 (2026-12-12). TRELLIS.2 엔진 다음에 `scripts/setup_pixal3d.sh` |
+| 기본 2D FLUX 3 Image Klein 게이트 동의와 가중치(약 40GB) | 완료 (2026-12-12). 아래 4단계 |
 | 선택 영상 Wan2.2 TI2V 5B 환경 `engines/video`와 가중치(34.2GB) | 없음. 아래 6단계 |
 | 건축·지형·바위·나무 CC0 재질과 스캔(약 580MB) | 없음. `.venv/bin/python -m local_assets_engine.materials fetch` |
 | gltfpack | 없음. `npm i -g gltfpack` |
-| Xcode Metal 텍스처 가속 | 보류(선택). 2단계 |
+| Xcode 27.2와 Metal Toolchain | 설치됨 (2026-12-12). 2단계 |
 
 ## 0. 가중치 내려받기가 끊길 때
 
@@ -56,24 +58,18 @@ hf download Tongyi-MAI/Z-Image-Turbo transformer/diffusion_pytorch_model-00001-o
 `briaai/RMBG-2.0` 접근 요청은 하지 않는다. 비상업 라이선스라서, 엔진이 TRELLIS의
 배경 제거 모델을 BiRefNet(MIT)으로 바꿔 불러오도록 해 두었다.
 
-## 2. Xcode와 Metal 텍스처 가속 (보류, 선택)
+## 2. Xcode와 Metal 가속
 
-**회사 기기라 설치를 보류했다.** 관리 정책을 우회하지 않는다. 필요해지면 IT에 정식으로 요청한다.
+TRELLIS.2·Pixal3D의 희소 합성곱(`flex_gemm`)과 Metal 메시·래스터 패키지를 빌드하려면 Xcode의 Metal 컴파일러가
+필요하다. 없으면 같은 계산을 순수 PyTorch 대체 경로로 하며 느리다.
 
-현재 품질 경로는 CPU 표면 재구성과 원본 PBR 굽기를 사용하므로 **Xcode가 필요하지 않다**.
-아래는 이전 Mac 포트의 Metal 경로를 별도로 비교하려는 경우에만 해당한다. 설치만으로 현재
-생성 경로가 바뀌지는 않으며, 도입하려면 같은 입력·시드의 품질·메모리를 다시 검증한다.
-
-1. App Store에서 Xcode를 설치한다. 설치 용량이 10GB 이상이다.
-2. 터미널에서 다음을 차례로 실행한다.
+1. App Store에서 Xcode를 설치하고 한 번 실행해 첫 실행 설치를 마친다. 설치 용량이 10GB 이상이다.
+2. Metal Toolchain(약 840MB)을 받는다. `xcode-select`가 아직 Command Line Tools를 가리켜도 된다.
    ```bash
-   sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-   sudo xcodebuild -license accept
-   xcodebuild -downloadComponent MetalToolchain
-   xcrun -f metal   # 경로가 나오면 성공
+   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -downloadComponent MetalToolchain
    ```
-3. `scripts/setup_trellis.sh`를 다시 실행한다. 빠졌던 Metal 패키지만 새로 빌드한다.
-4. `npm run doctor`에서 "TRELLIS Metal 텍스처 가속"이 ✓인지 본다.
+3. `scripts/setup_trellis.sh`를 다시 실행한다. Xcode를 찾아 빠졌던 Metal 패키지만 새로 빌드한다.
+4. `npm run doctor`에서 "Xcode Metal 컴파일러"와 "TRELLIS Metal 텍스처 가속"이 ✓인지 본다.
 
 ## 3. 첫 3D 확인
 
@@ -114,7 +110,7 @@ doctor는 설정 JSON, safetensors 헤더·전체 데이터 길이, 인덱스의
 
 ## 4. 2D 모델 정하기
 
-현재 기본값은 비교 후 채택한 **FLUX.2 klein 4B**다. 아래 표는 2026-09-16 후보 조사 기록이다.
+현재 기본값은 비교 후 채택한 **FLUX 3 Image Klein**(bf16, 2026-12-12)이다. 비교와 라이선스는 DECISIONS에 있다. 아래 표는 2026-09-16 후보 조사 기록이다.
 실사·애니도 같은 가중치로 만들 수 있다. 앱의 생성 설정에서 이미 설치된 Z-Image Turbo를 선택해 비교할 수 있다.
 새 모델 설치는 필요 없다. 기본 모델을 바꾸려면 같은 프롬프트·시드로 비교하고 승인 후
 `config/presets.json`의 `imageModel`을 바꾼다. 선택지는 `imageModels`, 종류별 기본은 프리셋의 `imageModel` id다.
@@ -123,11 +119,16 @@ doctor는 설정 JSON, safetensors 헤더·전체 데이터 길이, 인덱스의
 | --- | --- | --- | --- | --- | --- | --- |
 | Z-Image Turbo | Apache-2.0 | 없음 | 32.9GB | 2026-01-30 | `mflux-generate-z-image-turbo` | 예전 기본값. 가중치를 받아 두었으므로 되돌리기 쉽다 |
 | Z-Image (비-Turbo) | Apache-2.0 | 없음 | 20.5GB | 2026-01-28 | `mflux-generate-z-image` | 스텝이 많아 느린 대신 품질 여지가 있다 |
-| FLUX.2 klein 4B | Apache-2.0 | 없음 | 23.7GB | 2026-02-24 | `mflux-generate-flux2` | **현재 기본값**(2026-09-16 채택). 이 명령의 기본 모델이라 인자가 필요 없다. 9B판은 라이선스가 달라 확인 전 사용 금지 |
+| FLUX.2 klein 4B | Apache-2.0 | 없음 | 23.7GB | 2026-02-24 | `mflux-generate-flux2` | 선택지(bf16·8-bit). 2026-09-16부터 12-12까지 기본값. 9B판은 비상업 라이선스라 쓰지 않는다 |
 | Qwen-Image-2512 | Apache-2.0 | 없음 | 57.7GB | 2025-12-31 | `mflux-generate-qwen` | 이미지 안 글자에 강하다고 알려짐. 가장 무거워 이 기기에는 부담 |
 | FLUX.1 schnell | Apache-2.0 | 자동 승인 | 57.8GB | 2024-08-16 | `mflux-generate` + `--model schnell` | 오래된 세대 |
 
 Qwen3-Image는 오픈웨이트가 없다(2026-09-16 조회에서 저장소 없음).
+
+**FLUX 3 Image Klein(사용자, 2026-12-12 완료):** 게이트 모델이다. 아래 페이지에 로그인한 계정으로 동의한다.
+FLUX Kommunity License라 연 매출 500만 달러 미만이면 결과물을 상업적으로 쓸 수 있고, 배포 전 사람의 검토와
+법이 요구하는 곳의 AI 생성 표시가 조건이다(DECISIONS의 "FLUX 3 Image Klein 후보").
+<https://huggingface.co/black-forest-labs/flux-3-image-klein>
 
 크기와 라이선스는 2026-09-16에 Hugging Face API의 표기를 읽은 값이다. 채택 전에 확인한다.
 

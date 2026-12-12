@@ -1,16 +1,17 @@
 {
   "version": 1,
   "imageModel": {
-    "id": "flux2-klein-4b",
-    "label": "FLUX.2 klein 4B",
-    "command": "mflux-generate-flux2",
-    "modelArg": "flux2-klein-4b",
-    "hint": "기본 모델 · 실사·애니·게임 에셋을 함께 생성",
-    "repo": "black-forest-labs/FLUX.2-klein-4B",
-    "license": "Apache-2.0",
+    "id": "flux3-image-klein",
+    "label": "FLUX 3 Image Klein",
+    "command": "mflux-generate-flux3",
+    "modelArg": "flux3-image-klein",
+    "repo": "black-forest-labs/flux-3-image-klein",
+    "revision": "8454017f9ebaada30c998fccd9f67a80c7580f68",
+    "license": "FLUX Kommunity License v1.0",
+    "hint": "기본 모델 · 5.6B bf16, 16스텝 · 프롬프트를 정확히 따르고 실사가 자연스럽다 · 개인 매출 500만 달러 미만 상업 이용, 배포 전 사람 검토",
     "steps": null,
-    "quantize": 8,
-    "mlxCacheLimitGb": 8,
+    "quantize": null,
+    "mlxCacheLimitGb": null,
     "lowRam": false
   },
   "imageModels": [
@@ -26,6 +27,34 @@
       "quantize": 8,
       "mlxCacheLimitGb": 8,
       "lowRam": false
+    },
+    {
+      "id": "flux2-klein-4b-bf16",
+      "label": "FLUX.2 klein 4B (bf16)",
+      "command": "mflux-generate-flux2",
+      "modelArg": "flux2-klein-4b",
+      "repo": "black-forest-labs/FLUX.2-klein-4B",
+      "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+      "license": "Apache-2.0",
+      "hint": "Apache-2.0 · 장당 약 3–4초 · 3/4 시점과 소품 입체감이 FLUX 3보다 크다",
+      "steps": null,
+      "quantize": null,
+      "mlxCacheLimitGb": null,
+      "lowRam": false
+    },
+    {
+      "id": "flux2-klein-4b",
+      "label": "FLUX.2 klein 4B (8-bit)",
+      "command": "mflux-generate-flux2",
+      "modelArg": "flux2-klein-4b",
+      "hint": "36GB 장비 시절 기본 · 8-bit 양자화로 나뭇결이 잉크 선처럼 거칠어진다",
+      "repo": "black-forest-labs/FLUX.2-klein-4B",
+      "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+      "license": "Apache-2.0",
+      "steps": null,
+      "quantize": 8,
+      "mlxCacheLimitGb": 8,
+      "lowRam": false
     }
   ],
   "imageCategories": [
@@ -38,7 +67,10 @@
     "revision": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",
     "license": "MIT"
   },
+  "defaultMeshModel": "pixal3d",
   "mesh": {
+    "id": "trellis2",
+    "label": "TRELLIS.2 4B",
     "repo": "microsoft/TRELLIS.2-4B",
     "revision": "af44b45f2e35a493886929c6d786e563ec68364d",
     "dependencies": {
@@ -79,6 +111,36 @@
       "ao": true
     }
   },
+  "meshModels": [
+    {
+      "id": "pixal3d",
+      "label": "Pixal3D (TRELLIS.2 기반, 픽셀 정렬)",
+      "hint": "입력 그림의 픽셀을 카메라 광선으로 3D에 옮겨 그림과 더 맞게 만든다. 입력 그림의 수평 화각(fovDegrees)이 필요하다. 0이면 MoGe-1로 추정한다",
+      "repo": "TencentARC/Pixal3D",
+      "revision": "b0cb2e1b794cab9aa0ac38a95d794a4d9337437f",
+      "code": {"repo": "https://github.com/TencentARC/Pixal3D.git", "commit": "f7cf38429b0bd264f1995f0f8743a88b1c728b94"},
+      "naf": {
+        "repo": "https://github.com/valeoai/NAF.git",
+        "commit": "37f2dfc180f2de53d98bd601109c0da0dd6b0f43",
+        "weightsUrl": "https://github.com/valeoai/NAF/releases/download/model/naf_release.pth",
+        "weightsSha256": "c096c1ab2217a5c3ac136365f721685e2201379cb69d509cfb0261183847c98f"
+      },
+      "dependencies": {
+        "facebook/dinov3-vitl16-pretrain-lvd1689m": "ea8dc2863c51be0a264bab82070e3e8836b02d51"
+      },
+      "cameraEstimator": {
+        "id": "moge-1",
+        "repo": "Ruicheng/moge-vitl",
+        "revision": "ad326bfb61facd6c52b5a825bc1e34d7c97d9672",
+        "license": "MIT",
+        "code": {"repo": "https://github.com/microsoft/MoGe.git", "commit": "085eb036a49278290eb3d00e8d0d7b53b0fce8dc"},
+        "utils3d": {"repo": "https://github.com/EasternJournalist/utils3d-moge.git", "commit": "62f09d58509485564e24d5d9f6aac9ee9ebc0c37"}
+      },
+      "license": "MIT",
+      "pipelineTypes": ["1024_cascade", "1536_cascade"],
+      "defaults": {"pipelineType": "1024_cascade", "fovDegrees": 20}
+    }
+  ],
   "buildingKit": {
     "label": "나무 건축 키트",
     "name": "wood",

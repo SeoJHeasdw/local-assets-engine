@@ -68,6 +68,35 @@ def test_refine_uses_current_quality_settings_and_keeps_generation_identity(tmp_
         prepare(request, load_presets(), store)
 
 
+def test_refine_keeps_the_generating_model_and_its_camera(tmp_path):
+    store, job_id, request = source_job(tmp_path)
+    store.update(job_id, lambda j: j["assets"][0]["meta"].update(
+        meshModel="pixal3d", pipelineType="1536_cascade", fovDegrees=20))
+    params, _ = prepare(request, load_presets(), store)
+    assert (params["meshModel"], params["pipelineType"], params["fovDegrees"]) == ("pixal3d", "1536_cascade", 20.0)
+
+
+def test_camera_frame_source_is_stood_up_with_its_recorded_pose(tmp_path):
+    store, source_id, request = source_job(tmp_path)
+    # The ring lies flat; a pose that tilts it 90 degrees about X must stand it on its edge.
+    pose = {"matrix": [[1, 0, 0], [0, 0, -1], [0, 1, 0]], "tiltDegrees": 90.0, "tiltApplied": True,
+            "baseShare": 0.5, "turnDegrees": 0.0, "turnApplied": False, "footprintRatio": 1.0}
+    (store.job_dir(source_id) / "mesh/source.json").write_text(json.dumps({"upright": pose}), "utf-8")
+    runner = Runner(store, recipes={REFINE_MESH.id: REFINE_MESH})
+    job = runner.run_job(runner.create("refine-mesh", {**request, "targetFaces": 3000, "textureSize": 512})["id"])
+    assert job["state"] == "done", job["error"]
+    meta = job["assets"][0]["meta"]
+    width, depth, height = meta["stats"]["dimensionsMeters"]
+    assert width == pytest.approx(1, abs=0.02) and height == pytest.approx(1, abs=0.02) and depth < 0.35
+    assert meta["upright"] == pose
+    assert [f["code"] for f in job["findings"] if f["code"].startswith("mesh.pose")] == ["mesh.pose_leveled"]
+    import trimesh
+    gltf = trimesh.load(store.resolve_file(job["id"], job["assets"][0]["file"]), force="mesh", process=False)
+    stored = np.asarray(gltf.vertex_normals)  # the file's NORMAL attribute
+    rebuilt = trimesh.Trimesh(gltf.vertices, gltf.faces, process=False).vertex_normals
+    assert np.mean(np.sum(stored * rebuilt, axis=1)) > 0.9  # shading normals turned with the surface
+
+
 def test_refine_keeps_original_and_publishes_measured_unapproved_variants(tmp_path):
     store, source_id, request = source_job(tmp_path)
     source = store.job_dir(source_id)

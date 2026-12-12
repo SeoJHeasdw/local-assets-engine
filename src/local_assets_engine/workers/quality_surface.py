@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import time
 
@@ -43,6 +44,27 @@ def clean_mesh(vertices, faces, merge=True):
     faces = faces[np.sort(keep)]
     used, indices = np.unique(faces, return_inverse=True)
     return vertices[used], indices.reshape(-1, 3).astype(np.int32)
+
+
+def keep_off_level(field, level, margin):
+    """Move samples within ``margin`` of the iso level to ``level ± margin``, keeping their side.
+
+    Next to a sample a millionth of a cell from the level, marching cubes puts the
+    vertices of the surrounding edges a millionth of a cell from that corner. Several
+    hundred cells from the grid origin float32 rounds them onto one point; skimage then
+    drops the collapsed triangles and the surface turns non-manifold (Pixal3D 1536:
+    2 edges in 38M faces). Each moved sample changes by under ``margin``. In place,
+    slab by slab, so a 1536 grid needs no second full-size array.
+    """
+    low, high = np.float32(level - margin), np.float32(level + margin)
+    moved = 0
+    for start in range(0, len(field), 32):
+        slab = field[start:start + 32]
+        below = (slab > low) & (slab < level)
+        above = (slab >= level) & (slab < high)
+        slab[below], slab[above] = low, high
+        moved += int(below.sum() + above.sum())
+    return moved
 
 
 def topology(vertices, faces):
@@ -137,6 +159,21 @@ def project_surface(vertices, faces, source_vertices, source_faces, amount=0.7):
     return vertices.copy()
 
 
+MAX_RESOLUTION = 1536  # Pixal3D 1536_cascade; TRELLIS.2 stops at 1024
+
+
+# Measured peaks of this stage: Pixal3D 1536 chest 1.79G cells (20.8M source triangles) → 16.0GiB,
+# TRELLIS.2 1024 chest 0.40G cells (16.0M triangles) → 15.0GiB. The volume itself costs about
+# 5 bytes a cell (float32 distance field, masks); the rest is the source mesh. Twice that keeps headroom.
+BYTES_PER_CELL = 10
+
+
+def volume_budget() -> int:
+    """Cells the reconstruction may allocate: up to 3/4 of unified memory at the measured cost
+    (about 2.9G cells on 36GB, 7.7G on 96GB; a 1536 grid holds 3.6G)."""
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") * 3 // 4 // BYTES_PER_CELL
+
+
 def reconstruct(source, output, target_faces=1_000_000, game_faces=100_000):
     import point_cloud_utils as pcu
     from scipy import ndimage
@@ -150,16 +187,16 @@ def reconstruct(source, output, target_faces=1_000_000, game_faces=100_000):
     origin = np.asarray(data["origin"], dtype=np.float32)
     step = float(data["voxel_size"])
     resolution = round(1 / step)
-    if resolution > 1024 or resolution < 16:
+    if resolution > MAX_RESOLUTION or resolution < 16:
         raise ValueError("지원하지 않는 원본 복셀 해상도입니다.")
     output.mkdir(parents=True, exist_ok=True)
     report = {"version": 1, "method": "unsigned-distance-band", "resolution": resolution,
               "sourceVertices": len(original_vertices), "sourceTriangles": len(original_faces), "variants": {}}
-    # Crop to occupied bounds instead of allocating an entire 1024^3 volume.
+    # Crop to occupied bounds instead of allocating the entire grid volume.
     pad = 3
     low, high = coords.min(axis=0) - pad, coords.max(axis=0) + pad
     shape = high - low + 1
-    if np.prod(shape, dtype=np.int64) > 600_000_000:
+    if np.prod(shape, dtype=np.int64) > volume_budget():
         raise ValueError("재구성 부피가 메모리 예산을 넘습니다. 원본은 보존되었습니다.")
     active = np.zeros(tuple(shape), dtype=bool)
     active[tuple((coords - low).T)] = True
@@ -175,6 +212,7 @@ def reconstruct(source, output, target_faces=1_000_000, game_faces=100_000):
         field[tuple(selected.T)] = distance
         progress(50 * (start + len(selected)) / len(cells), 100, "원본 표면과의 거리 계산")
     del cells
+    report["samplesMovedOffLevel"] = keep_off_level(field, step * 1.2, step / 256)
     vertices, faces, _, _ = marching_cubes(field, level=step * 1.2, spacing=(step,) * 3, allow_degenerate=False)
     vertices = (vertices + low * step + origin).astype(np.float32)
     del field

@@ -163,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--size", type=float, default=1.0, help="longest side in meters, 0 keeps scale")
     parser.add_argument("--audit-dir", type=Path, default=None)
     parser.add_argument("--normalization", type=Path, default=None, help="share the quality master's pivot and scale")
+    parser.add_argument("--rotation", default=None,
+                        help="nine comma-separated numbers, row-major: generation frame to upright, applied before sizing")
     args = parser.parse_args(argv)
 
     import bpy
@@ -190,6 +192,13 @@ def main(argv: list[str] | None = None) -> int:
         bpy.ops.object.join()
     obj = bpy.context.view_layer.objects.active
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    if args.rotation:
+        # Blender's frame is the generation frame (the GLB swaps Z-up to Y-up and import swaps back).
+        values = [float(value) for value in args.rotation.split(",")]
+        if len(values) != 9:
+            raise SystemExit("--rotation에는 숫자 9개가 필요합니다.")
+        obj.data.transform(Matrix([values[0:3], values[3:6], values[6:9]]).to_4x4())
+        obj.data.update()
 
     faces_in = len(obj.data.polygons)
     print(progress_line(1, 4, f"면 {faces_in:,}개 정리 중"), flush=True)

@@ -26,10 +26,12 @@ def test_the_gpu_watchdog_is_explained_separately():
 
 def test_anything_else_keeps_the_original_message():
     assert "TRELLIS.2" in explain_trellis_failure(failure("모델 파일이 깨졌습니다"))
+    # The other 3D model runs the same stage; its failures carry its own name.
+    assert explain_trellis_failure(failure("모델 파일이 깨졌습니다"), "Pixal3D").startswith("Pixal3D 생성이")
 
 
 def test_mesh_audit_is_opt_in_and_preserves_generation_settings():
-    values = {"meshSeed": 123, "targetFaces": 30000, "textureSize": 1024, "pipelineType": "512"}
+    values = {"meshModel": "trellis2", "meshSeed": 123, "targetFaces": 30000, "textureSize": 1024, "pipelineType": "512"}
     baseline = prepare_mesh_params(values, load_presets())
     audited = prepare_mesh_params({**values, "audit": True}, load_presets())
     assert baseline["audit"] is False

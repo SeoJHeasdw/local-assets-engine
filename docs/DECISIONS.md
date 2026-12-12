@@ -46,6 +46,7 @@ FBX 반회전 차이는 FBX 노드에 Z축 180° 보정을 굽고 GLB 원본 자
 | 2026-10-14 | 엔진 계약 개정에 맞춰, 엔진이 멈추거나 다시 시작하며 끝낸 작업은 실행 중·대기 중 모두 `failed` · `interrupted`로 닫는다(전에는 대기 작업과 정상 종료로 멈춘 실행이 `cancelled`). 사람이 취소한 작업과 엔진이 끊은 작업을 구별해야 끊긴 것만 다시 넣을 수 있기 때문. 다시 실행하지 않는 정책은 그대로다 |
 | 2026-10-14 | `health.busy`는 이 저장소의 실행 작업 외에 기기의 생성 차선 잠금도 본다. 다른 체크아웃의 엔진이나 제어 프로세스를 잃은 단계도 메모리를 쥐고 있기 때문. 끝난 `selftest` 작업은 엔진 시작 때 지운다(계약과 사용자가 허용, 2026-10-14) |
 | 2026-10-14 | `/api/doctor`는 별도 프로세스에서 돌린다. 엔진 안에서 돌리면 쉬는 엔진이 약 400MB를 재시작 전까지 쥐었고, 앱이 시작할 때마다 진단을 부르기 때문. 프로세스 시작 비용(1초 안쪽)은 감수한다. `assets[].reviewedSha256`은 쓰지 않는다. 이 엔진은 작업이 끝난 뒤 결과 파일을 바꾸지 않고 편집·재구성은 새 작업에 새 파일로 남기므로, 승인이 이미 그 파일에 묶여 있다 |
+| 2026-12-12 | 라이선스 판단 기준: 사용자는 게임을 법인 없이 개인으로 출시한다(사용자 확인). 그래서 매출 상한이 있는 커뮤니티 라이선스(LTX-2 연 매출 1,000만 달러 미만, FLUX Kommunity 500만 달러 미만)는 그 의무를 지키며 쓰고, 비상업 전용(FLUX.2 klein 9B·dev, MoGe-2·3, RMBG-2.0)과 한국 제외(Hunyuan3D)는 계속 쓰지 않는다. 회사 소속 작업에는 회사 매출이 기준이 된다 |
 
 ## 3D 생성 모델
 
@@ -53,10 +54,11 @@ FBX 반회전 차이는 FBX 노드에 Z축 180° 보정을 굽고 GLB 원본 자
 
 | 모델 | 판정 | 근거 |
 | --- | --- | --- |
-| TRELLIS.2-4B + trellis-mac 포트 | **채택** | 모델 MIT. 포트가 CUDA 전용 의존성을 Metal·순수 PyTorch로 바꿔 PBR GLB까지 생성(M4 Pro 약 5분 13초 보고) |
+| TRELLIS.2-4B + trellis-mac 포트 | **채택**, 선택지(`meshModel: "trellis2"`). Pixal3D가 같은 환경을 쓴다 | 모델 MIT. 포트가 CUDA 전용 의존성을 Metal·순수 PyTorch로 바꿔 PBR GLB까지 생성(M4 Pro 약 5분 13초 보고) |
 | Hunyuan3D 2·2.1과 파생(Mini, Turbo, Omni, Part, PartCrafter) | **기각** | LICENSE의 적용 지역에서 EU·영국·한국을 제외하고, 지역 밖에서는 결과물 사용도 금지. MLX 포트가 있어도 쓰지 않음 |
 | Stable Fast 3D, SPAR3D | 보류 | 공식 MPS 지원, 빠름. Stability Community License의 매출 조건 원문 미확인 |
-| Step1X-3D, Direct3D-S2, Pixal3D, UniRig | 보류 | 라이선스는 가능하나 CUDA 전용 커널이라 Mac 실행 근거 없음 |
+| Pixal3D | **기본**(1024 cascade, 2026-12-12 사용자 승인, `defaultMeshModel`) | MIT. TRELLIS.2 후속, 픽셀 정렬 조건. 같은 입력에서 세부를 더 충실히 옮긴다. 아래 "Pixal3D" |
+| Step1X-3D, Direct3D-S2, UniRig | 보류 | 라이선스는 가능하나 CUDA 전용 커널이라 Mac 실행 근거 없음 |
 | Roblox Cube 3D | **기각** | 연구 전용 라이선스 |
 | TripoSR, TripoSG | 보류 | MIT. 품질이 낮거나 형상만 생성, MPS 동작 미검증 |
 
@@ -89,6 +91,13 @@ Blender 감축이 아니라 굽기다. Xcode가 없어 Metal 래스터라이저 
 다른 무거운 앱을 닫고, Mac이 느려진다. 빠른 시안은 512(약 9분)를 고른다. 이 스왑이 더 큰 통합 메모리가 필요하다는
 장비 판단 근거다.
 
+M5 Ultra 96GB와 Metal 가속(2026-12-12, torch 2.15.0·transformers 5.27.1, 희소 합성곱 `flex_gemm`): 같은 입력·시드 42의
+1024(`20261212-021147-f1c9`)가 3D 생성 3.1분(이전 23.6분)·최대 29.8GiB, 전체 14.2분(이전 38.1분)이다. 스왑이 없다.
+형태·나뭇결·색은 이전 결과와 같은 수준이고, torch 버전과 합성곱 구현이 달라 바이트 단위로 같지는 않다(삼각형 1,580만 → 1,598만).
+transformers 5.2x는 DINOv3의 `rope_embeddings`를 `rotary_emb`로 바꿨다. 같은 호출·같은 출력이라 실행기가 두 이름을 잇고
+(`trellis_runner.dinov3_compat`), 가중치 415개가 빠짐없이 들어가는지 확인했다. 이런 변화가 설치 때마다 섞이지 않게
+TRELLIS 환경을 `scripts/trellis-constraints.txt`로 고정한다.
+
 2026-09-16 Metal 없이 굽기 수정: 회사 기기라 Xcode를 설치할 수 없어 대체 경로 자체를
 고쳤다. 색 채우기를 교체해(이웃 6개·2.5배 범위·거리 제곱 반비례, 구멍은 가장 가까운 유효
 텍셀 복사) 같은 컨셉 이미지·시드로 다시 만들고 같은 조명으로 렌더해 비교했다. 검은 잡티가
@@ -98,14 +107,80 @@ UV 섬 안 텍셀은 100% 실제 색을 받는다. 탐색 범위를 4배 → 2.5
 복셀에서 재질 경계가 섞이는 한계이므로 Metal이 있으면 더 나아질 여지는 남는다.
 
 설치는 커밋으로 고정한다: trellis-mac `d58628f4`, trellis2-apple `17347247`, TRELLIS.2
-`75fbf018`, mtlbvh `6b2a0f63`, mtldiffrast `c9499ba2`, mtlgemm `566c1337`, mtlmesh
-`7de3864f`, utils3d `9a4eb15e`. 모두 저장소 LICENSE가 MIT다(2026-09-16 확인). o-voxel은
-PyTorch 2.14가 C++20을 요구해 빌드 플래그만 바꿨다.
+`75fbf018`, mtlbvh `011896ca`, mtldiffrast `db3186be`, mtlgemm `c2e5d3fa`, mtlmesh
+`4a46faae`, utils3d `9a4eb15e`. trellis-mac의 setup.sh는 TRELLIS.2와 Metal 패키지를 최신으로
+받으므로 `scripts/setup_trellis.sh`가 먼저 고정 커밋으로 받아 둔다. Metal 패키지는 2026-12-12 최신
+커밋(Xcode 27 SDK 빌드·자동 해제 풀 수정 포함)으로 고정했고 모두 저장소 LICENSE가 MIT다(같은 날 확인).
+o-voxel은 PyTorch 2.14가 C++20을 요구해 빌드 플래그만 바꿨다.
 
 출처: [trellis-mac](https://github.com/shivampkumar/trellis-mac),
 [TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B),
 [Hunyuan3D-2.1 LICENSE](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1/blob/main/LICENSE),
 [Roblox Cube LICENSE](https://github.com/Roblox/cube/blob/main/LICENSE) (모두 2026-09-16).
+
+### Pixal3D (2026-12-12 기본)
+
+TRELLIS.2 위에 입력 그림의 픽셀 특징을 카메라 광선으로 3D 격자에 옮기는 조건(pixel-aligned projection)을
+더한 후속 모델이다(SIGGRAPH 2026, 칭화대·Tencent ARC). 디코더가 같아 결과(`MeshWithVoxel`)가 TRELLIS.2와
+같은 형식이므로 이 엔진의 품질 단계(표면 재구성·PBR 굽기)를 그대로 쓴다. 기본값은 바꾸지 않고
+`meshModel: "pixal3d"` 선택지로 붙였다. 같은 입력·시드 비교를 보이고 사용자가 승인하면 기본값을 정한다.
+
+| 구성 | 고정 | 라이선스(2026-12-12 원문) | 판정 |
+| --- | --- | --- | --- |
+| 코드 [TencentARC/Pixal3D](https://github.com/TencentARC/Pixal3D) | `f7cf3842` | MIT(LICENSE·NOTICE, 저작권 Tencent). Hunyuan 라이선스가 아니며 지역 제한 없음 | 선택지 |
+| 가중치 [TencentARC/Pixal3D](https://huggingface.co/TencentARC/Pixal3D) | `b0cb2e1b` | MIT, 게이트 없음. 단일 이미지 가중치 약 24GB만 받는다(`*_mv.*` 22GB 제외) | 선택지 |
+| NAF 특징 업샘플러 [valeoai/NAF](https://github.com/valeoai/NAF) | `37f2dfc1`, 가중치 sha256 `c096c1ab…` | Apache-2.0 | 사용. Pixal3D는 `torch.hub`로 최신 코드를 원격 실행하므로 고정 사본과 해시 확인으로 바꾼다 |
+| DINOv3 | `ea8dc286` | 위 "배경 제거와 이미지 조건 모델" | Pixal3D가 가리키는 `camenduru/…` 사본은 공식 파일과 sha256이 같아 공식 저장소를 고정해 쓴다 |
+| MoGe-2 `Ruicheng/moge-2-vitl`(Pixal3D 기본 카메라 추정), MoGe-3 | — | CC BY-NC-SA 4.0 | **기각**(비상업) |
+| MoGe-1 `Ruicheng/moge-vitl`, 코드 [microsoft/MoGe](https://github.com/microsoft/MoGe) · [utils3d-moge](https://github.com/EasternJournalist/utils3d-moge) | `ad326bfb`, 코드 `085eb036`, `62f09d58` | 가중치 카드 MIT. 코드 MIT(안의 DINOv2 모듈은 Meta Apache-2.0), utils3d-moge MIT(2026-12-12 원문) | 선택지 `fovDegrees: 0`. 패키지는 MoGe-3용 의존성(gradio·CUDA FlexGEMM)을 끌고 오므로 설치하지 않고 고정 사본을 워커가 `sys.path`에 넣는다. 가중치는 `weights_only`로 읽는다 |
+| RMBG-2.0(Pixal3D `pipeline.json`의 배경 제거) | — | 비상업 | **기각**. 엔진의 BiRefNet 컷아웃을 넘기고, 알파 없는 입력은 거절한다 |
+
+Mac 실행: Pixal3D의 CUDA 전용 자리는 TRELLIS.2와 같으므로 TRELLIS 환경(trellis-mac)을 그대로 쓴다. 원본은 고치지 않고
+`workers/pixal3d_infer.py`가 실행 중에 바꾼다. `.cuda()`·`torch.cuda.*`는 MPS로, 어텐션은 SDPA로, 희소 합성곱은 Metal
+`flex_gemm`(없으면 trellis-mac `conv_none`과 이웃 캐시)으로, 메시 추출은 엔진의 `mesh_extract`로 보낸다. 디코드 중 cumesh
+연산(구멍 메우기·면 제거·단순화)은 trellis-mac이 TRELLIS.2에서 하듯 건너뛴다. NAF의 이웃 어텐션(NATTEN, CUDA 전용)은 같은
+정의의 순수 PyTorch 구현(`workers/neighborhood_attention.py`)으로 바꾸고, 무차별 대입 정의와 일치하는지 검사한다.
+
+좌표계: Pixal3D는 투영 격자(Y 위, 입력 카메라 +Z)에서 디코드한다. Pixal3D 자신의 격자→월드 회전 (x, −z, y)로
+TRELLIS.2 좌표계(Z 위, 앞 −Y)로 바꿔 NPZ에 넣는다. 복셀 칸은 뒤집힌 축에서 `res−1−c`로 옮겨 정점과 같은 칸을 가리키게 한다.
+
+세우기: Pixal3D는 카메라가 본 그대로 재구성하므로 물체가 카메라 고도만큼 기울고 방위각만큼 돌아 있다(상자 입력에서 22.5°·27°,
+TRELLIS.2는 0.1°). 공식 단일 이미지 경로에는 바로 세우는 단계가 없다(학습 카메라 고도 ±45°). 생성 직후 `workers/upright.py`가
+볼록 껍질에서 카메라 아래쪽 45° 안의 면을 법선 3° 묶음으로 모아 넓이가 가장 큰 바닥면을 찾고, 그 면이 아래로 가게 세운 뒤
+위에서 본 발자국의 최소 외접 사각형이 축에 맞도록 가장 작게 돌린다(입력을 향하던 면이 앞). 바닥면이 발자국의 5% 미만(둥근 바닥)이면
+기울기를, 사각형이 3% 넘게 줄지 않으면 회전을 건너뛴다. 결과는 `source.json`의 `upright`에 남고, 텍스처 샘플링이 복셀 격자를
+쓰므로 원본은 생성 좌표계로 두고 완성 GLB를 크기·원점 정리 때 같은 회전으로 세운다. 자동 판단이므로 결과마다 확인 항목을 남긴다.
+
+표면 재구성: 거리장 값이 등위면 값과 백만분의 1칸 차이인 표본이 있으면 marching cubes가 그 모서리들의 정점을 격자 꼭짓점에
+몰아 두고, 원점에서 수백 칸 떨어진 곳에서는 float32가 이들을 한 점으로 합쳐 비다양체 모서리가 생긴다(1536 상자 3,815만 면 중 2개).
+등위면에서 1/256칸 안의 표본을 같은 쪽 ±1/256칸으로 옮겨 막는다(그 상자에서 10.6만 표본).
+
+카메라: 입력 그림의 수평 화각이 필요하다. 기본은 Pixal3D 예시 다중 시점 리그의 20°이고 `fovDegrees`로 바꾼다.
+`0`이면 MoGe-1이 Pixal3D가 전처리한 정사각 crop에서 추정한다(적재 3.8초, 추정 0.1–3초, 약 2.9GB). 나무 상자는 23.9°, 달 보물함은
+25.4°로 나왔다. 나무 상자 1536을 20°(`20261212-030402-7b12`)와 추정 23.9°(`20261212-151130-1b9a`)로 만들면 입력 카메라 시점의 실루엣
+일치 0.902·0.896, 폭/높이 1.773·1.760, 앞뒤 폭 비 0.991·0.988로 같은 수준이고 시간·메모리도 같다. 정사영풍으로 그린 보물함도
+25°로 추정해 생성 그림의 화각 근거로는 약하므로 기본값은 20°로 둔다. 11.5°는 근거가 없어 비교하지 않았다
+(`1b9a`의 검수 단계는 실행 중에 검수 도구를 고쳐서 실패했고, 그 앞 단계의 측정과 결과물은 온전하다).
+
+표면 재구성의 부피 예산은 실측으로 정한다. 1536 상자가 17.9억 칸·원본 2,080만 삼각형에서 최대 16.0GiB, 1024 상자가 4.0억 칸에서
+15.0GiB였다(대부분 원본 메시 몫, 부피는 칸당 약 5바이트). 칸당 10바이트로 통합 메모리의 3/4까지 허용한다(96GB 77억 칸, 1536 격자 전체 36억).
+
+비교(2026-12-12, M5 Ultra 96GB, 시드 42, [비교 페이지](https://claude.ai/artifact/T8KrzP4A9WW2SfPWZDiLWo), 파일 `output/compare/pixal3d-vs-trellis/`):
+
+| 입력 | 모델·단계 | 작업 | 전체 | 최대 |
+| --- | --- | --- | --- | --- |
+| GPT 실사 나무 상자 | TRELLIS.2 1024 | `20261212-021147-f1c9` | 14.2분 | 29.8GiB |
+| | Pixal3D 1536 cascade | `20261212-030402-7b12` | 20.0분 | 48.8GiB |
+| | Pixal3D 1024 cascade | `20261212-153459-1045` | 8.4분 | 38.7GiB |
+| 달 보물함(스타일) | TRELLIS.2 1024 | `20261212-032409-3e41` | 23.0분 | 38.5GiB |
+| | Pixal3D 1536 cascade | `20261212-034707-f4ec` | 26.6분 | 53.3GiB |
+
+Pixal3D가 입력의 세부를 더 충실히 옮긴다(걸쇠의 핀·혀, 옹이, 판자 끝, 뚜껑 홈, 깨끗한 모서리 캡). TRELLIS.2는 걸쇠를 판처럼 뭉개고
+앞판에 자국을 내며 보물함 모서리 캡에 네모 얼룩을 칠한다. 각자 가장 잘 맞는 시점의 실루엣 일치는 0.91–0.93으로 비슷하다.
+Pixal3D 1024도 같은 세부를 지키고 앞판은 1536보다 깨끗하므로 차이는 해상도가 아니라 픽셀 정렬 조건에서 온다. 무조명 기본색은
+모두 사진보다 어둡다(L* 50–55 대 65, 사진의 조명 밝기가 빠진 값). 이 비교로 사용자가 2026-12-12 기본 3D 모델을 Pixal3D
+1024 cascade로 승인했다(`defaultMeshModel: "pixal3d"`). 1536 cascade와 TRELLIS.2(512·1024·1024 cascade)는 선택지로 남는다.
+입력 두 개·시드 하나 비교다.
 
 ## 배경 제거와 이미지 조건 모델
 
@@ -139,6 +214,19 @@ checkpoint를 함께 기록하고 작업 중 원격 fallback 다운로드를 금
 
 ## 2D 이미지 모델
 
+### Moonlight 타이틀 배경 재검증 (2026-10-23)
+
+사용자가 기존 UI에 전용 배경·장식·상태 아이콘 추가를 요청하여 기존 로컬 FLUX.2 klein 4B의 `image` 레시피로
+타이틀 배경 후보를 만든다. [공식 LICENSE.md](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/main/LICENSE.md)
+원문을 2026-10-23 다시 확인했다. Apache-2.0으로 상업 이용을 허용하며 한국 제외 조항이 없다. 모델·코드를
+재배포할 때는 원문의 저작권·라이선스/NOTICE 조건을 유지한다. 새 모델·외부 데이터·유료 API 채택 없이
+기존 기본값과 측정·직렬 실행 경로를 사용한다. 게임 프로젝트에는 요청·시드·작업 기록·원본 PNG 출처를 보존하고,
+자동 검사와 에이전트의 적용용 시각 검수는 사람의 승인으로 기록하지 않는다.
+
+실행: `20261023-102351-5d07`, 1536×864 후보 2장(시드 231023·231024), 생성 52.27초·최대 footprint 26,424,123,288바이트.
+다운로드 없이 완료했고 두 원본을 보존했다. 게임 적용용 시각 비교에서 중앙 여백이 넓고 가짜 간판 글자가 없는 첫 후보를 골랐으며
+엔진 후보의 `review`는 둘 다 `pending`으로 유지했다.
+
 ### 실사·애니 카테고리와 모델 선택 (2026-09-22)
 
 실사·애니를 게임 아이콘 프롬프트로 처리하면 흰 배경·중앙 물체·배경 제거 지시가 충돌한다. 카테고리와
@@ -171,6 +259,40 @@ checkpoint를 함께 기록하고 작업 중 원격 fallback 다운로드를 금
 포함한 전체 수치여서 모델 단독 사용량으로 해석하지 않는다. 추가 Z 애니 비교는 중지했고 기본값 변경은 없다.
 원본 그림·메타데이터·측정과 비교 보고서는 `output/diagnostics/image-categories/REPORT.md`에서 확인한다.
 
+### FLUX 3 Image Klein (2026-12-12 기본)
+
+[black-forest-labs/flux-3-image-klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) @ `8454017f`(mflux 0.24.0이
+고정한 커밋. 그 전 `3b767ff9`와 가중치가 같고 README·`modular_model_index.json`만 다르다).
+5.6B 변환기(bf16 약 11.1GB), Qwen3-VL-4B 문장 인코더(Apache-2.0, 약 8.9GB), AE로 이루어진 증류판이다(16스텝,
+가이던스 없음). 장면 전체를 적은 긴 캡션으로 학습됐다. mflux 0.24.0(MIT)이 `mflux-generate-flux3`로 지원한다.
+게이트 모델이라 사용자의 접근 동의가 먼저다.
+
+[FLUX Kommunity License v1.0](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md) 원문 확인:
+연 매출(계열사 합산) 500만 달러 미만인 사용자는 결과물을 상업적으로 쓸 수 있다. 지역 제외는 없고 수출 제재만 있다.
+지킬 의무는 셋이다. 결과물을 배포하기 전에 콘텐츠 필터나 사람의 검토를 거치고, 법이 요구하는 곳에서 AI 생성임을
+표시한다(2(e)). 결과물로 비슷한 생성 모델을 학습·개선하지 않는다(4(b)). BFL은 통지로 사용권을 해지할 수 있다(8(b)).
+이 엔진은 자동 검사와 사람의 승인을 이미 나누어 두었으므로, 사람 검토 의무는 `review` 승인으로 채운다.
+프롬프트 확장기 `flux-3-image-klein-pup`(Apache-2.0, 게이트 없음, 18.8GB)는 쓰지 않고 캡션을 직접 쓴다.
+
+비교(2026-12-12, M5 Ultra 96GB, mflux 0.24.0, [비교 페이지](https://claude.ai/artifact/HGGZenGLC4jCXA8J9GSXM2),
+파일 `output/compare/flux-models/`): 엔진 프리셋이 만든 같은 최종 프롬프트로 장면 넷(prop-3d 보물함, 실사 제품,
+실사 풍경, 애니 캐릭터) × 시드 둘을 FLUX.2 klein 4B 8-bit(당시 기본), 같은 모델 bf16, FLUX 3 Image Klein으로 돌렸다.
+
+| 구성 | 장당 시간 | 생성 단계 최대 | 결과 |
+| --- | --- | --- | --- |
+| klein 4B 8-bit, MLX 캐시 8GB | 3.4–4.0초 | 17.4–19.6GiB | 기준 |
+| klein 4B bf16, 캐시 제한 없음 | 3.3–4.1초 | 20.1–22.4GiB | 구도 같음, 세부 다름(PSNR 22–29dB). 8-bit는 나뭇결을 검은 선처럼 새기고 bf16은 부드럽고 사실적이다 |
+| FLUX 3 Image Klein bf16, 16스텝 | 8.3–11.7초 | 14.4–15.5GiB | 프롬프트 항목을 더 정확히 그린다(양옆 손잡이·술, 걸쇠 하나·옆 손잡이, 활을 옆에 든 자세). 실사가 덜 꾸민 사진에 가깝다. 대신 3/4 시점 요청이 더 정면으로 나오고 스타일 소품은 납작하게 칠해져 3D 입력으로는 klein이 입체감이 크다 |
+
+이 비교로 사용자가 2026-12-12 FLUX 3 Image Klein bf16(양자화·MLX 캐시 제한 없음)을 기본으로 골랐다. klein 4B bf16·8-bit(36GB에서
+bf16이 스왑을 일으켜 고른 절약)와 Z-Image Turbo는 선택지로 남는다. 3D 컨셉(`prop-3d`)과 풀 카드(`foliage-card`)도 사용자 결정으로
+FLUX 3를 쓴다. 입체감이 모자라면 프리셋의 `imageModel`로 klein을 고를 수 있다. 엔진 프리셋 문구는 klein에 맞춰 다듬은 것이고,
+FLUX 3용 긴 캡션 비교는 하지 않았다.
+
+mflux 0.19.1 → 0.24.0: 같은 시드의 klein 8-bit 결과(`20261212-153006-ee37` 등 넷 → `20261212-153100-e151` 등 넷)는 구도와 세부가
+같지만 비트까지 같지는 않다(PSNR 45.7–53.0dB, 8/255 넘게 다른 픽셀 0.25%). 0.24.0끼리는 픽셀까지 재현되고 생성 단계 최대
+메모리가 4–5GiB 줄었다. 0.24.0은 PNG에 생성 시각 메타데이터를 넣으므로 재현 비교는 파일이 아니라 픽셀로 한다.
+
 ### 이전 비교 기록
 
 | 모델 | 판정 | 근거 |
@@ -178,7 +300,7 @@ checkpoint를 함께 기록하고 작업 중 원격 fallback 다운로드를 금
 | Z-Image Turbo `Tongyi-MAI/Z-Image-Turbo` | 임시 기본값 | HF 표기 Apache-2.0, 게이트 없음(2026-09-16 API). 로그인 없이 파이프라인을 검증할 수 있어 골랐다. 품질·일관성 비교 전이라 채택 확정 아님 |
 | 8비트 양자화 기본값 | 채택 | 아래 첫 측정에서 bf16이 36GB를 넘겨 스왑이 일어났다 |
 | FLUX.2 klein 4B `black-forest-labs/FLUX.2-klein-4B` | 전환 결정(검증 중) | 2026-09-16 사용자 선택. HF 표기 Apache-2.0, 게이트 없음, 23.7GB, 2026-02-24 수정으로 후보 중 가장 최신이고 가볍다. mflux `mflux-generate-flux2`의 기본 모델이라 인자 변경이 없다 |
-| FLUX.2 klein 9B | 기각 | 같은 계열이지만 라이선스 표기가 `other`다. 원문 확인 전에는 쓰지 않는다 |
+| FLUX.2 klein 9B | **기각** | FLUX Non-Commercial License(비상업 전용). 개인 출시에도 쓸 수 없다(사용자 확인 2026-12-12) |
 | Qwen-Image-2512 | 후보 유지 | Apache-2.0, 게이트 없음. 2025-12-31판이라 세대는 뒤지지만 성능이 가장 좋다는 평이 있어 남겨 둔다. 57.7GB로 이 기기에는 가장 무겁다 |
 | Qwen3-Image | 해당 없음 | 2026-09-16 조회 기준 오픈웨이트 저장소가 없다 |
 
@@ -968,7 +1090,7 @@ point-cloud-utils 0.34.0을 추가한다. 전자는 CPU 등위면 추출, 후자
 | 도구 | 라이선스와 메모 |
 | --- | --- |
 | Blender 5.2.2 LTS, bpy 5.2.2 | GPL. 도구로만 쓰며, Blender로 만든 결과물은 GPL 대상이 아니라는 Blender 재단 안내를 따름. 앱에 Blender를 묶어 배포할 때는 재검토 |
-| mflux 0.19.1 | MIT (패키지 메타데이터, 2026-09-16) |
+| mflux 0.24.0 | MIT (패키지 메타데이터, 2026-12-12). 내장 모델 저장소마다 커밋을 고정한다(`ModelRevisions.PINNED`). 프리셋의 `revision`은 그 값과 같아야 한다(테스트) |
 | gltfpack 1.2 (meshoptimizer) | MIT |
 | @google/model-viewer 4.3.1 | Apache-2.0 (npm 표기) |
 | Electron 44.3.0 | MIT |

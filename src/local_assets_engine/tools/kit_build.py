@@ -45,6 +45,12 @@ def _v(*values):
     return Vector(values)
 
 
+def _half_turn():
+    from mathutils import Matrix
+
+    return Matrix.Rotation(math.pi, 4, "Z")
+
+
 class Atlas:
     """UV placement in the trim sheet: U along a board's length (meters / period), V inside a region."""
 
@@ -559,7 +565,7 @@ def unity_bounds(obj) -> dict:
     corners = [obj.matrix_world @ _v(*corner) for corner in obj.bound_box]
     low = [min(c[i] for c in corners) for i in range(3)]
     high = [max(c[i] for c in corners) for i in range(3)]
-    # Unity (x, y, z) = Blender (X, Z, Y) with this export.
+    # Unity (x, y, z) = Blender (X, Z, Y) with this export (half turn in the FBX, Unity's default import).
     return {"min": [round(low[0], 4), round(low[2], 4), round(low[1], 4)],
             "max": [round(high[0], 4), round(high[2], 4), round(high[1], 4)]}
 
@@ -576,10 +582,18 @@ def export(obj, folder: Path, stem: str) -> dict:
     obj.select_set(True)
     bpy.context.view_layer.objects.active = obj
     fbx, glb = folder / f"{stem}.fbx", folder / f"{stem}.glb"
-    bpy.ops.export_scene.fbx(filepath=str(fbx), use_selection=True, object_types={"MESH"},
-                             apply_scale_options="FBX_SCALE_UNITS", axis_forward="-Z", axis_up="Y",
-                             bake_space_transform=True, mesh_smooth_type="FACE", use_tspace=True,
-                             path_mode="STRIP", embed_textures=False)
+    # Unity's default FBX import (Bake Axis Conversion off) reads Blender (x, y, z) as (-x, z, -y). A half turn about
+    # Blender Z in the mesh data, undone after writing, puts the modelled +Y front on Unity +Z.
+    turn = obj.matrix_world.inverted() @ _half_turn() @ obj.matrix_world
+    obj.data.transform(turn)
+    try:
+        bpy.ops.export_scene.fbx(filepath=str(fbx), use_selection=True, object_types={"MESH"},
+                                 apply_scale_options="FBX_SCALE_UNITS", axis_forward="-Z", axis_up="Y",
+                                 bake_space_transform=True, mesh_smooth_type="FACE", use_tspace=True,
+                                 path_mode="STRIP", embed_textures=False)
+    finally:
+        obj.data.transform(turn.inverted())
+        bpy.context.view_layer.update()
     bpy.ops.export_scene.gltf(filepath=str(glb), export_format="GLB", use_selection=True, export_yup=True,
                               export_image_format="JPEG", export_jpeg_quality=88)
     return {"fbx": fbx.name, "glb": glb.name}
@@ -795,7 +809,7 @@ def main(argv: list[str] | None = None) -> int:
     board(args.output, previews, args.reference, layout)
     report = {"pieces": stats, "previews": previews, "house": "house.png" if placed else None, "pieceSheet": "pieces.png",
               "review": "review.png", "grid": {"cell": args.cell, "story": args.story, "wallThickness": args.wall_thickness},
-              "unityAxes": "Unity (x, y, z) = Blender (X, Z, Y); prefab front +Z = Blender +Y",
+              "unityAxes": "Unity default import (Bake Axis Conversion off): Unity (x, y, z) = Blender (X, Z, Y); prefab front +Z = Blender +Y",
               "seconds": round(time.monotonic() - started, 2)}
     (args.output / "kit.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), "utf-8")
     print(progress_line(total, total, f"부품 {len(pieces)}개 · 삼각형 {sum(s['triangles'] for s in stats.values()):,}"), flush=True)

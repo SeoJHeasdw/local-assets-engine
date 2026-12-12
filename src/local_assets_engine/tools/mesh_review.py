@@ -1,9 +1,10 @@
 """Review boards that separate shape from surface, and show what survives at game size.
 
 ``review.png``: one row per mesh, all from the same view. When the input image has a cutout,
-the view is the one whose silhouette best overlaps it (searched over azimuth and elevation),
-and the overlap is recorded as ``silhouetteIoU`` in ``review.json``. Otherwise a fixed
-three-quarter view is used. Columns are the input image, clay (shape only), unlit base color
+the view is the input camera when the generator knows it (``--view``, Pixal3D), else the one
+whose silhouette best overlaps the cutout (searched over azimuth and elevation; a box's back
+overlaps as well as its front, so this can pick the wrong side). The overlap is recorded as
+``silhouetteIoU`` in ``review.json``. Otherwise a fixed three-quarter view is used. Columns are the input image, clay (shape only), unlit base color
 (lighting baked into the texture shows up here), and the textured mesh lit from the left and
 from the right (a shadow that does not move with the light is painted in). A raw ``.npz`` mesh
 has no material and gets the clay view only.
@@ -47,8 +48,11 @@ def _font(size):
     return ImageFont.truetype(str(path), size) if path.exists() else ImageFont.load_default()
 
 
-def _load(label: str, path: Path):
-    """Objects of one mesh in an empty scene. ``.npz`` holds ``vertices`` and ``faces`` only."""
+def _load(label: str, path: Path, npz_rotation=None):
+    """Objects of one mesh in an empty scene. ``.npz`` holds ``vertices`` and ``faces`` only.
+
+    ``npz_rotation`` is the pose the finished assets were stood up with (blender_post
+    --rotation), so a raw generation-frame source lies the same way as the assets beside it."""
     import bpy
     import numpy as np
 
@@ -56,6 +60,8 @@ def _load(label: str, path: Path):
     if path.suffix == ".npz":
         data = np.load(path, allow_pickle=False)
         vertices = np.asarray(data["vertices"], dtype=np.float32)
+        if npz_rotation is not None:
+            vertices = (vertices @ np.asarray(npz_rotation, dtype=np.float32).T).astype(np.float32)
         faces = np.asarray(data["faces"], dtype=np.int32)
         mesh = bpy.data.meshes.new(label)
         mesh.vertices.add(len(vertices))
@@ -182,8 +188,12 @@ def has_cutout(path: Path | None) -> bool:
         return cutout(image)
 
 
-def align_to_input(path: Path, input_image: Path) -> dict | None:
-    """The azimuth and elevation whose silhouette overlaps the input cutout best."""
+def align_to_input(path: Path, input_image: Path, npz_rotation=None, known_view=None) -> dict | None:
+    """The azimuth and elevation of the input view and its silhouette overlap with the cutout.
+
+    ``known_view`` (azimuth, elevation) is the view when the generator knows it; otherwise the view
+    whose silhouette overlaps the input cutout best.
+    """
     import bpy
     import numpy as np
     from PIL import Image
@@ -192,7 +202,7 @@ def align_to_input(path: Path, input_image: Path) -> dict | None:
         target = silhouette(image)
     if target is None:
         return None
-    _load("align", path)
+    _load("align", path, npz_rotation)
     objects = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
     for obj in objects:
         faces = len(obj.data.polygons)
@@ -220,6 +230,9 @@ def align_to_input(path: Path, input_image: Path) -> dict | None:
             cache[key] = 0.0 if mask is None else float((mask & target).sum() / max(1, (mask | target).sum()))
         return cache[key], key
 
+    if known_view is not None:
+        iou, (azimuth, elevation) = score(*known_view)
+        return {"azimuth": round(azimuth, 1), "elevation": round(elevation, 1), "silhouetteIoU": round(iou, 4)}
     best = max(score(a, e) for a in COARSE_AZIMUTHS for e in COARSE_ELEVATIONS)
     for step in (10, 5):
         _, (azimuth, elevation) = best
@@ -255,7 +268,7 @@ def _unlit(objects):
         tree.links.new(emission.outputs["Emission"], output.inputs["Surface"])
 
 
-def review(meshes, output: Path, size: int, input_image: Path | None) -> dict:
+def review(meshes, output: Path, size: int, input_image: Path | None, npz_rotation=None, known_view=None) -> dict:
     import bpy
 
     view = {"source": "fixed", **dict(zip(("x", "y", "z"), VIEW))}
@@ -263,14 +276,14 @@ def review(meshes, output: Path, size: int, input_image: Path | None) -> dict:
     if has_cutout(input_image):
         # 같은 좌표계의 메시들이므로 하나(품질본이 있으면 그것)로 시점을 찾는다.
         reference = dict(meshes).get("master") or meshes[0][1]
-        found = align_to_input(reference, input_image)
+        found = align_to_input(reference, input_image, npz_rotation, known_view)
         if found:
-            view = {"source": "input", **found}
+            view = {"source": "input-camera" if known_view is not None else "input", **found}
             direction = view_direction(found["azimuth"], found["elevation"])
     total = len(meshes) * len(MODES)
     done = 0
     for label, path in meshes:
-        textured = _load(label, path)
+        textured = _load(label, path, npz_rotation)
         scene, objects, center, span = _stage(size, direction)
         clay = _clay()
         _lights(scene, center, span, "soft")
@@ -306,8 +319,9 @@ def _board(meshes, output: Path, size: int, input_image: Path | None, view: dict
     board = Image.new("RGB", (side + size * len(columns), head + size * len(meshes)), (38, 40, 44))
     draw = ImageDraw.Draw(board)
     font = _font(21)
-    if view["source"] == "input":
-        caption = (f"시점: 입력 실루엣에 맞춤 (방위 {view['azimuth']}° · 고도 {view['elevation']}°, "
+    if view["source"] in ("input", "input-camera"):
+        how = "입력 카메라" if view["source"] == "input-camera" else "입력 실루엣에 맞춤"
+        caption = (f"시점: {how} (방위 {view['azimuth']}° · 고도 {view['elevation']}°, "
                    f"실루엣 일치 {view['silhouetteIoU']:.2f})")
     else:
         caption = "시점: 고정 3/4 (입력 이미지에 누끼가 없어 맞추지 않음)"
@@ -385,6 +399,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--input", type=Path, help="the image the mesh was made from")
     parser.add_argument("--size", type=int, default=512)
+    parser.add_argument("--npz-rotation", help="nine comma-separated numbers, row-major, applied to .npz meshes")
+    parser.add_argument("--view", help="AZIMUTH,ELEVATION of the input camera when the generator knows it")
     parser.add_argument("--distance", help="comma-separated object heights in pixels; renders distance.png instead")
     args = parser.parse_args(argv)
     meshes = []
@@ -397,7 +413,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.distance:
         distance(meshes, args.output, [int(value) for value in args.distance.split(",")])
     else:
-        review(meshes, args.output, args.size, args.input)
+        rotation = None
+        if args.npz_rotation:
+            values = [float(value) for value in args.npz_rotation.split(",")]
+            if len(values) != 9:
+                raise ValueError("--npz-rotation에는 숫자 9개가 필요합니다.")
+            rotation = [values[0:3], values[3:6], values[6:9]]
+        known_view = None
+        if args.view:
+            known_view = tuple(float(value) for value in args.view.split(","))
+            if len(known_view) != 2:
+                raise ValueError("--view에는 방위,고도 두 숫자가 필요합니다.")
+        review(meshes, args.output, args.size, args.input, rotation, known_view)
     return 0
 
 

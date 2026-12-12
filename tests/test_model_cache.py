@@ -25,6 +25,16 @@ def test_complete_header_and_payload_are_required_without_loading_tensors(tmp_pa
     assert weight_files_missing(tmp_path) == [path.name]
 
 
+def test_complex_tensors_count_their_real_and_imaginary_parts(tmp_path):
+    # Pixal3D's structure flow model stores its rotary frequencies as complex64 (8 bytes each).
+    path = tmp_path / "model.safetensors"
+    header = json.dumps({"freqs": {"dtype": "C64", "shape": [2], "data_offsets": [0, 16]}}).encode()
+    path.write_bytes(struct.pack("<Q", len(header)) + header + b"\0" * 16)
+    assert valid_safetensors(path)
+    path.write_bytes(struct.pack("<Q", len(header)) + header + b"\0" * 8)
+    assert not valid_safetensors(path)
+
+
 def test_bad_shard_indexes_are_reported_instead_of_throwing(tmp_path):
     index = tmp_path / "model.safetensors.index.json"
     nested = '{"a":' * 2000 + '0' + '}' * 2000
@@ -167,3 +177,30 @@ def test_local_checkpoint_provenance_and_original_failure_are_preserved(tmp_path
     with pytest.raises(ValueError):
         models.from_pretrained(str(tmp_path / "owner/external/ckpts/decoder"))
     assert calls[-1] == "owner/external/ckpts/decoder"
+
+
+def test_dinov3_aliases_follow_whichever_transformers_layout_exists():
+    torch = pytest.importorskip("torch")
+    from local_assets_engine.workers.trellis_runner import dinov3_compat
+
+    class Encoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layer = torch.nn.ModuleList([torch.nn.Identity()])
+
+    class New(torch.nn.Module):  # transformers 5.2x: model.layer and rotary_emb
+        def __init__(self):
+            super().__init__()
+            self.rotary_emb, self.model = torch.nn.Identity(), Encoder()
+
+    class Old(torch.nn.Module):  # earlier: layer and rope_embeddings on the model itself
+        def __init__(self):
+            super().__init__()
+            self.rope_embeddings, self.layer = torch.nn.Identity(), torch.nn.ModuleList([torch.nn.Identity()])
+
+    for cls in (New, Old):
+        dinov3_compat(cls)
+        dinov3_compat(cls)  # idempotent
+    new, old = New(), Old()
+    assert new.rope_embeddings is new.rotary_emb and new.layer is new.model.layer
+    assert old.rope_embeddings is old._modules["rope_embeddings"] and old.layer is old._modules["layer"]

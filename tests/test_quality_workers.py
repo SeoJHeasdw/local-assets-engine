@@ -3,7 +3,7 @@ import pytest
 
 from local_assets_engine.workers.mesh_extract import extract_faces, OFFSETS
 from local_assets_engine.workers.quality_texture import SparseSampler, pad, quantize, rasterize
-from local_assets_engine.workers.quality_surface import clean_mesh, topology
+from local_assets_engine.workers.quality_surface import clean_mesh, keep_off_level, topology
 
 
 def test_array_extraction_matches_independent_connectivity_and_chunk_order():
@@ -265,3 +265,35 @@ def test_sequential_npz_reads_back_like_savez(tmp_path):
         assert sorted(a.files) == sorted(b.files)
         for name in b.files:
             assert a[name].dtype == b[name].dtype and np.array_equal(a[name], b[name])
+
+
+# 3x3x3 distance samples around a corner of the Pixal3D 1536 chest (voxel 1/1536, level 1.2 voxels):
+# its centre sits a millionth of a cell above the level.
+NEAR_LEVEL_BLOCK = np.array([
+    0.0004274616, 0.0007673031, 0.00016145053, 0.00018144697, 0.0007830122, 0.00040028038,
+    6.8492795e-05, 0.0005318083, 0.00063711946, 0.0004257376, 0.00077232916, 0.00016644441,
+    0.00017961668, 0.0007812507, 0.00040539485, 7.035724e-05, 0.0005295611, 0.00064179563,
+    0.00042390518, 0.0007756375, 0.00016993309, 0.00017782948, 0.0007794548, 0.00040917646,
+    7.2040326e-05, 0.0005278189, 0.0006458849], dtype=np.float32).reshape(3, 3, 3)
+
+
+def test_samples_on_the_level_do_not_make_marching_cubes_non_manifold():
+    from skimage.measure import marching_cubes
+
+    step = 1 / 1536
+    level = step * 1.2
+
+    def surface(move):
+        field = np.full((67, 67, 67), np.float32(step * 4), np.float32)
+        field[64:, 64:, 64:] = NEAR_LEVEL_BLOCK  # far enough from the origin for float32 to merge vertices
+        moved = keep_off_level(field, level, step / 256) if move else 0
+        vertices, faces, _, _ = marching_cubes(field, level=level, spacing=(step,) * 3, allow_degenerate=False)
+        return moved, topology(*clean_mesh(vertices, faces, merge=False))["nonManifoldEdges"], field
+
+    assert surface(False)[1] == 1  # the defect this guards against still reproduces
+    moved, non_manifold, field = surface(True)
+    assert (moved, non_manifold) == (3, 0)
+    block = field[64:, 64:, 64:]
+    assert np.abs(block - NEAR_LEVEL_BLOCK).max() <= step / 256
+    assert ((block < level) == (NEAR_LEVEL_BLOCK < level)).all()  # every sample keeps its side
+    assert np.abs(block - level).min() >= np.float32(step / 256) * 0.999

@@ -22,7 +22,8 @@ species spec. Steps:
    back to check names, triangles, size and vertex colors; a GLB of LOD0 for the app; review renders.
 
 Blender axes: X right, Y front, Z up, the trunk's ground center at the origin. With the FBX settings below
-Unity reads Blender (X, Y, Z) as (x, z, y): Y-up, 1 unit = 1 m, pivot at the base of the trunk on the ground.
+Unity reads Blender (X, Y, Z) as (x, z, y) in its default FBX import (Bake Axis Conversion off; the FBX carries a half
+turn about Z for that): Y-up, 1 unit = 1 m, pivot at the base of the trunk on the ground.
 """
 
 from __future__ import annotations
@@ -1459,16 +1460,29 @@ def billboard(scene, lod0, low: np.ndarray, high: np.ndarray, output: Path, name
 
 def export_fbx(objects: list, path: Path) -> None:
     import bpy
+    from mathutils import Matrix
 
     bpy.ops.object.select_all(action="DESELECT")
     for obj in objects:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = objects[0]
-    bpy.ops.export_scene.fbx(filepath=str(path), use_selection=True, object_types={"MESH"},
-                             apply_scale_options="FBX_SCALE_UNITS", axis_forward="-Z", axis_up="Y",
-                             bake_space_transform=True, mesh_smooth_type="FACE", use_tspace=True,
-                             colors_type="LINEAR", prioritize_active_color=True, path_mode="STRIP",
-                             embed_textures=False)
+    # Unity's default FBX import reads Blender (x, y, z) as (-x, z, -y). A half turn about the world Z axis in the mesh
+    # data, undone after writing, makes it Unity (x, y, z) = Blender (X, Z, Y) like the building kit.
+    turns = {}
+    for obj in objects:
+        if obj.data not in turns:
+            turns[obj.data] = obj.matrix_world.inverted() @ Matrix.Rotation(math.pi, 4, "Z") @ obj.matrix_world
+            obj.data.transform(turns[obj.data])
+    try:
+        bpy.ops.export_scene.fbx(filepath=str(path), use_selection=True, object_types={"MESH"},
+                                 apply_scale_options="FBX_SCALE_UNITS", axis_forward="-Z", axis_up="Y",
+                                 bake_space_transform=True, mesh_smooth_type="FACE", use_tspace=True,
+                                 colors_type="LINEAR", prioritize_active_color=True, path_mode="STRIP",
+                                 embed_textures=False)
+    finally:
+        for data, turn in turns.items():
+            data.transform(turn.inverted())
+        bpy.context.view_layer.update()
 
 
 def triangles(obj) -> int:
@@ -1804,7 +1818,7 @@ def main(argv: list[str] | None = None) -> int:
         "neonFraction": leaf_stats["neonFraction"], "leafMeanColorSrgb": leaf_stats["meanColorSrgb"],
         "atlasCards": cards_result["cards"], "cardMeters": {k: [round(v, 3) for v in s] for k, s in sizes.items()},
         "billboard": billboard_stats, "files": files, "readback": readback, "exportProblems": problems,
-        "unityAxes": "Unity (x, y, z) = Blender (X, Z, Y); pivot = trunk base on the ground (y = 0)",
+        "unityAxes": "Unity default import (Bake Axis Conversion off): Unity (x, y, z) = Blender (X, Z, Y); pivot = trunk base on the ground (y = 0)",
         "device": device, "seconds": round(time.monotonic() - started, 2),
     }
     board(out, report, {"leaves": leaf_files, "billboard": billboard_stats["files"]})

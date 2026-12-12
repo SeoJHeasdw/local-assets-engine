@@ -29,7 +29,8 @@ def prepare(params, presets, store):
         preview = store.resolve_file(job_id, asset["preview"])
         log = store.resolve_file(job_id, "job.log").read_text("utf-8")
         settings = {key: meta[key] for key in ("pipelineType", "textureSize", "targetFaces", "sizeMeters")}
-        settings["meshSeed"] = meta["seed"]
+        # Only old TRELLIS.2 jobs took the KDTree path; they predate the meshModel record.
+        settings.update(meshSeed=meta["seed"], meshModel=meta.get("meshModel", "trellis2"))
     except (JobNotFound, StopIteration, KeyError) as error:
         raise PresetError("복구할 메시의 원본 GLB·입력 이미지·생성 기록을 찾지 못했습니다.") from error
     if meta.get("processingVersion") or "[local-assets] KDTree GLB export v" in log:

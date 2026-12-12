@@ -252,7 +252,7 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `assets[].kind` / `role` | `image`·`mesh`·`shot`·`video`, 점검 작업의 `text` / `candidate`(2D 후보·프리비즈 샷), `concept`(3D·영상용 컨셉), `final`(메시·영상) |
 | `assets[].favorite`·`tags`·`collection`·`note` | 사람이 정리한 값(없으면 필드 자체가 없다). `review`와 따로다. 자동 검사는 이 값을 바꾸지 않는다 |
 | 이미지 `meta` | `seed`, `preset`, `prompt`, `model`, `width`, `height`, `checks`(`objectFound`, `coverage`, `touchesEdge`), `error`, `raw` |
-| 메시 `meta` | `seed`, `pipelineType`, `textureSize`, `targetFaces`, `sizeMeters`, `stats`, `variant`(`master`·`game`·`game-asset`·`building-kit`·`tree`), `label`, `name`·`files`·`compareFile`(`game-asset`), `sourceStateFile`, `inspectionFile`, `processingVersion`, `rawFile`, `optimizedFile`, `optimizedBytes`, `source`, `conceptAsset` |
+| 메시 `meta` | `seed`, `meshModel`, `fovDegrees`·`fovSource`(Pixal3D가 실제로 쓴 화각과 `manual`·`moge-1`), `upright`(카메라 좌표계 모델을 세운 회전·판단 근거), `pipelineType`, `textureSize`, `targetFaces`, `sizeMeters`, `stats`, `variant`(`master`·`game`·`game-asset`·`building-kit`·`tree`), `label`, `name`·`files`·`compareFile`(`game-asset`), `sourceStateFile`, `inspectionFile`, `processingVersion`, `rawFile`, `optimizedFile`, `optimizedBytes`, `source`, `conceptAsset` |
 | 샷 `meta` | 아래 프리비즈 계약 참고 |
 | 영상 `meta` | 아래 영상 계약 참고 |
 
@@ -310,7 +310,7 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `generate` | `.venv/bin/<mflux 명령>`, 모든 시드를 한 번에 | 이미지마다 다시 도는 tqdm 막대를 장수로 합산 |
 | `cutout` | `python -m local_assets_engine.tools.remove_bg` | `@@progress` JSON 줄 |
 | `finish` | 엔진 안(PIL) | 처리한 후보 수 |
-| `mesh` | `engines/trellis-mac/.venv/bin/python workers/trellis_runner.py` | generate.py 출력 표식과 샘플러 막대 3개 |
+| `mesh` | `engines/trellis-mac/.venv/bin/python workers/pixal3d_infer.py`(Pixal3D) 또는 `workers/trellis_runner.py`(TRELLIS.2) | 출력 표식과 샘플러 막대(Pixal3D 4개, TRELLIS.2 3개) |
 | `surface` | TRELLIS 환경 `quality_surface.py` | unsigned distance 재구성·형상 보존 감축 |
 | `lod` | TRELLIS 환경 `quality_lod.py` + gltfpack | 형상 오차 제한과 위상 회귀 검사, UV 이전 실행 |
 | `texture-master`·`texture-game` | TRELLIS 환경 `quality_texture.py` | UV → 원본 표면 질의 → native PBR |
@@ -357,7 +357,10 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 
 ## 3D 계약
 
-1. `mesh/input.png`를 TRELLIS에 넣는다. 알파가 누끼가 아니면(투명 1% 미만이거나 테두리 절반 미만이 투명) 알파를 버리고
+생성기는 요청의 `meshModel`, 비우면 프리셋의 `defaultMeshModel`(Pixal3D)이다. `mesh`는 TRELLIS.2 설정과 모든 생성기가
+같이 쓰는 출력 기본값(텍스처·면 수·크기·게임용)을, `meshModels`는 다른 생성기를 담는다.
+
+1. `mesh/input.png`를 생성기(TRELLIS.2 또는 같은 환경의 Pixal3D)에 넣는다. 알파가 누끼가 아니면(투명 1% 미만이거나 테두리 절반 미만이 투명) 알파를 버리고
    먼저 BiRefNet으로 배경을 지운다.
    래퍼는 파이프라인 내부 RMBG-2.0 로드도 고정 커밋의 BiRefNet으로 바꾼다.
 2. 고정된 TRELLIS 모델 스냅샷에서 요청한 해상도의 모델만 올린다. 512 기본값과 학습된
@@ -369,10 +372,15 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
    캐시 blob SHA-256(있는 경우), 설정 SHA-256을 기록한다. 작업 준비 시 `meshModelConfig`와
    `backgroundRemovalConfig`를 복사한다. TRELLIS의 HF 호출은 고정 커밋의 로컬 캐시만 읽고,
    직접 로컬 checkpoint로 읽는 파일도 기록한다. upstream fallback이 원래 로드 오류를 가리지 않는다.
+   입력 카메라 좌표계로 재구성하는 Pixal3D는 `source.json`의 `upright`에 세우는 회전(바닥면·발자국 판단과 건너뛴 보정)을
+   남긴다. 원본 자체는 생성 좌표계 그대로 둔다(텍스처 샘플링이 그 복셀 격자를 읽는다). Pixal3D의 `fovDegrees` 0은 같은
+   프로세스 안에서 전처리한 정사각 크롭의 수평 화각을 MoGe-1로 재고(`cameraEstimator`의 고정 코드 사본·가중치), 쓴 값과
+   출처를 `source.json`의 `camera`에 남긴다. 메시 `meta.fovDegrees`는 요청값이 아니라 이 값이라 다시 구성해도 같은 카메라다.
 4. CPU에서 원본 표면까지의 unsigned distance를 계산해 좁은 두께의 일관된 표면으로 재구성한다.
    물체 내부를 통째로 채우지 않아 고리 구멍과 열린 얇은 면을 보존한다. 그래서 닫힌 물체마다 바깥 껍질과
    그 안쪽 1~2복셀에 숨은 안쪽 껍질이 생긴다(`stats.topology.innerShellFaceShare`). 마칭 큐브 출력은 이미 이어져
-   있으므로 좌표만 같은 정점을 합치지 않는다(합치면 비다양체가 생겨 감축이 빈 결과를 낸다). 열린 경계나 비다양체가
+   있으므로 좌표만 같은 정점을 합치지 않는다(합치면 비다양체가 생겨 감축이 빈 결과를 낸다). 등위면에서 1/256칸 안의
+   거리 표본은 같은 쪽으로 1/256칸 떨어뜨린다(꼭짓점에 몰린 정점을 float32가 합쳐 비다양체가 되는 것을 막는다). 열린 경계나 비다양체가
    남으면 감축하지 않고 실패한다. 원본의 의미 있는 부품마다 가장 가까운 재구성 바깥 면을 찾아, 둘 이상이 같은 면에
    대응하면 알린다(부품 수는 안쪽 껍질 때문에 오히려 늘 수 있어 비교 기준이 아니다). 가장 짧은 모서리부터
    위상을 보존하며 품질본 면 수로 감축하고, 뒤집힘을 막으며 원본 표면에 가깝게 투영한다. 감축·투영 뒤에도
@@ -384,12 +392,15 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
    보간한다. 없는 복셀은 검은색과 섞지 않는다. 별도 감마를 추가하지 않고 금속성·거칠기
    계수는 1이다. 패딩을 채워 필터링의 검은 경계도 막는다. Z-up→Y-up과 UV 행 규약을
    위치·부드러운 노멀·텍스처에 함께 적용한다.
-7. Blender는 **추가 감축 없이** 바닥 중심과 미터 크기만 맞춘다. 품질본과 게임용은 동일한
+7. Blender는 **추가 감축 없이** 바닥 중심과 미터 크기만 맞춘다. `upright`가 있으면 그 전에 같은 회전으로 세우고
+   (`--rotation`), 검수판의 원본 줄도 같은 회전으로 그린다. 품질본과 게임용은 동일한
    변환을 공유한다. gltfpack 사본도 감축·정밀도 양자화를 하지 않는다.
 8. 실제 최종 GLB를 여섯 방향으로 렌더하고, TRELLIS 원본(`source.npz`, 점토만)과 최종 GLB를 같은 시점에서
-   점토·무조명 색·왼쪽/오른쪽 조명으로 렌더해 `review/review.png`를 만든다. 시점은 품질본의 실루엣을 방위 20°·고도
-   6단계로 훑은 뒤 10°·5°로 좁혀 입력 누끼와 가장 많이 겹치는 곳이고(6만 면 대역으로 렌더), 그 겹침(IoU)을
-   `meta.reviewView.silhouetteIoU`에 남긴다. 사진의 원근은 맞추지 않는다(정사영). 원본부터 틀렸는지 후처리에서 상했는지,
+   점토·무조명 색·왼쪽/오른쪽 조명으로 렌더해 `review/review.png`를 만든다. 시점은 생성기가 입력 카메라를 알면
+   그 카메라다(Pixal3D: 생성 좌표계의 −Y를 `upright` 회전으로 옮긴 방향, `reviewView.source: "input-camera"`).
+   모르면(TRELLIS.2) 품질본의 실루엣을 방위 20°·고도 6단계로 훑은 뒤 10°·5°로 좁혀 입력 누끼와 가장 많이 겹치는
+   곳이다(6만 면 대역으로 렌더). 상자처럼 앞뒤 실루엣이 같은 물체는 이 탐색이 뒷면이나 아래를 고를 수 있다. 어느 쪽이든
+   그 시점의 겹침(IoU)을 `meta.reviewView.silhouetteIoU`에 남긴다. 사진의 원근은 맞추지 않는다(정사영). 원본부터 틀렸는지 후처리에서 상했는지,
    색으로만 그린 홈인지, 입력 사진의 그림자가 색에 남았는지를 사람이 본다. 조명 렌더는 AO 맵을 쓰지 않는다(Blender는
    glTF occlusion을 셰이딩에 쓰지 않는다). 품질본을 `pending` 에셋으로 등록한다.
    게임용을 요청한 경우에도 별도 `pending` 에셋이다.
@@ -451,8 +462,9 @@ GLB +Z). 사진처럼 비스듬히 누운 도구·무기에 쓴다. 세운 뒤�
    `T_<name>_metallicsmoothness.png`는 Unity URP Lit용으로 R에 금속성, G에 AO(끄면 1), A에 1−거칠기를 담는다. G는
    Occlusion Map 슬롯이 읽는 채널이라 같은 텍스처를 Metallic Map과 Occlusion Map에 함께 쓸 수 있다. 쓴 GLB·FBX를 빈 장면에
    다시 불러와 면 수·크기·텍스처 수를 비교해 `bake.exportCheck`에 남긴다.
-   좌표: 품질본의 피벗·축을 그대로 쓰고 바닥이 원점 높이다. GLB는 glTF 좌표(+Y 위)다. FBX를 Unity 6으로 가져오면
-   Unity 좌표 = GLB (x, y, −z)다(maxmax 측정). glTFast 같은 GLB 직접 가져오기는 측정하지 않았다. 엔진은 무엇이 앞인지
+   좌표: 품질본의 피벗·축을 그대로 쓰고 바닥이 원점 높이다. GLB는 glTF 좌표(+Y 위)다. 엔진의 FBX는 모두 Unity 기본
+   가져오기(Bake Axis Conversion 끔)를 기준으로 하며, 이때 Unity 좌표 = GLB (−x, y, z) = Blender (−X, Z, −Y)다. 켜면 Blender
+   FBX가 Y축으로 반 바퀴 더 돈다(Unity 6000.7.0f1 측정, 2026-12-12). glTFast 같은 GLB 직접 가져오기는 측정하지 않았다. 엔진은 무엇이 앞인지
    정하지 않는다. 넘길 때는 "자물쇠가 GLB +X 쪽"처럼 축으로 적고 엔진 회전값은 추측하지 않는다.
 6. 게임용 GLB를 여섯 방향으로 렌더하고, 품질본의 같은 각도 렌더와 나란히 `game/compare.png`를 만든다. 품질본의
    렌더가 원본 작업에 있으면 다시 그리지 않고 복사한다. TRELLIS 원본·품질본·게임용의 검수판(`game/review/review.png`)과,
@@ -481,8 +493,8 @@ GLB +Z). 사진처럼 비스듬히 누운 도구·무기에 쓴다. 세운 뒤�
 맵은 maxmax 계약 `T_<이름>_basecolor`·`_normal`(OpenGL)·`_metallicsmoothness`(R 금속, G AO, A 매끄러움)다.
 플레이어는 Unity Humanoid 이름의 T자세 뼈대에 SDF 부품별 거리로 가중치를 주고 `Idle`·`Walk`·`Run`·`Swing`·
 `CrouchIdle`·`CrouchWalk`와 이름순 첫 테이크 `0_TPose`를 굽는다(Unity는 첫 테이크로 기본 자세를 정한다).
-작업복은 회색 영역 마스크로 색 맵 4장(`T_player_<a~d>_basecolor`)을 만든다. 크리처 FBX는 축 변환을 굽고
-Blender Z축 반 바퀴를 더해 Unity +Z가 앞이다(눈 위치로 확인). 원점은 바닥 가운데다. 산출물은
+작업복은 회색 영역 마스크로 색 맵 4장(`T_player_<a~d>_basecolor`)을 만든다. 크리처는 Blender −Y를 보고 만들어
+Unity 기본 가져오기에서 +Z가 앞이다(눈 위치로 확인). 원점은 바닥 가운데다. 산출물은
 `creatures/<id>/`의 FBX·GLB·PNG·`preview.png`·`piece.json`·`piece.blend`와 `creatures.json`·`lineup*.png`이다.
 삼각형이 maxmax 예산(크리처 3천~8천, 플레이어 1만~1.5만)을 벗어나면 findings로 알린다.
 
@@ -515,8 +527,8 @@ Blender Z축 반 바퀴를 더해 Unity +Z가 앞이다(눈 위치로 확인). �
 2. `kit-build`(`tools.kit_build`): 판자 면은 맞붙은 판자 줄을 차례로 지나는 평면(줄이 끝나 다시 시작하는 판자 경계에서만
    자른다)으로, 기둥·보·틀은 상자로 만든다. 벽 판자는 스캔 판자보다 1.5배 넓다. 바닥·평지붕 윗면과 경사 지붕의 너와 줄·아랫면은
    한 칸에 정수 번 반복하고 판자 경계에서 시작해, 같은 방향으로 놓인 이웃 칸과 판자·너와가 끊기지 않는다.
-   Blender 축은 X 오른쪽, Y 앞, Z 위이고 원점은 칸(벽은 경계) 가운데의 층 바닥 높이다. 게임용 굽기와 같은 FBX 설정이라
-   Unity에서는 (x, y, z) = Blender (X, Z, Y)가 되어 프리팹 +Z가 앞이며 돌릴 필요가 없다.
+   Blender 축은 X 오른쪽, Y 앞, Z 위이고 원점은 칸(벽은 경계) 가운데의 층 바닥 높이다. FBX를 쓸 때 메시에 Blender Z축
+   반 바퀴를 넣었다가 되돌려, Unity 기본 가져오기에서 (x, y, z) = Blender (X, Z, Y)가 되고 프리팹 +Z가 앞이며 돌릴 필요가 없다.
    - 크기는 게임 격자를 따른다. 바닥 칸 4×4m·두께 0.1m, 평지붕은 층 위 0.2m, 경사 지붕은 앞(+Z)으로 칸의 절반을 오른다.
      벽은 칸 경계를 따라 놓이고 양 끝 모서리 기둥(벽 두께 + 0.05m 정사각)까지가 길이다. 문 1.6×2.4m, 창 1.6m 폭·1.0~2.2m,
      계단은 12단으로 층 높이 + 바닥 두께를 오르고 꼭대기 0.4m가 평평하다. 난간 1m·울타리 1.2m 기둥은 1m 간격, 울타리 문은
@@ -622,7 +634,7 @@ Blender Z축 반 바퀴를 더해 Unity +Z가 앞이다(눈 위치로 확인). �
    1 `M_tree_<name>_leaves`), `SM_tree_<name>_billboard.fbx`, `SM_tree_<name>_stump.fbx`, 앱 미리보기용 `SM_tree_<name>_LOD0.glb`,
    `T_tree_<name>_leaves_{basecolor(RGBA, A 잘라내기),normal,mask}.png`, `T_tree_<name>_billboard_{basecolor,normal}.png`,
    `textures/bark/T_tree_<name>_bark_{basecolor,normal,mask}.png`. 마스크는 R 금속 0, G AO, B 잎 투과(껍질·나이테 0), A 매끄러움이다.
-   FBX 설정은 건축 키트와 같아 Unity (x, y, z) = Blender (X, Z, Y), Y 위, 1단위 1m, 피벗은 줄기 밑동 가운데 땅 높이다. 정점색은
+   FBX는 건축 키트처럼 반 바퀴를 넣어 Unity (x, y, z) = Blender (X, Z, Y), Y 위, 1단위 1m, 피벗은 줄기 밑동 가운데 땅 높이다. 정점색은
    선형(`colors_type="LINEAR"`)으로 쓴다. 내보낸 FBX를 다시 읽어 이름·삼각형·크기와 정점색 범위(나무 R 최대 1 근처, 빌보드·
    그루터기 0)를 확인한다(`exportProblems`).
    검수: `hero.png`(LOD0), `lods.png`(LOD0·1·2·빌보드·그루터기 정사영), `wind.png`(R·G·B·A), `review.png`(모음과 아틀라스), `tree.json`.

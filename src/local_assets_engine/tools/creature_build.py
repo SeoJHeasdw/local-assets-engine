@@ -1,7 +1,8 @@
 """Creature kit stage: SDF shapes (creature_shapes) -> high mesh -> game mesh, baked maps, FBX.
 
-Blender +Z up, the creature faces -Y. The FBX export bakes the axis change, so in Unity the
-creature faces +Z, its pivot is the bottom centre and the root has identity rotation.
+Blender +Z up, the creature faces -Y. Unity's default FBX import (Bake Axis Conversion off) reads it as
+Unity (x, y, z) = Blender (-x, z, -y), so in Unity the creature faces +Z, its pivot is the bottom centre and
+the root has identity rotation. Bake Axis Conversion would add a half turn about Y.
 Body textures follow the game's map contract: T_<name>_basecolor (sRGB), _normal (OpenGL),
 _metallicsmoothness (R metallic, G AO, A smoothness). Material slots: 0 Body, 1 Eye, 2 Glow.
 The player is a Humanoid-named skeleton with Idle/Walk/Run/Swing/CrouchIdle/CrouchWalk takes.
@@ -813,17 +814,11 @@ def export(objects, folder: Path, stem: str, rigged: bool) -> dict:
                                  bake_anim_force_startend_keying=True, bake_anim_simplify_factor=0.0,
                                  primary_bone_axis="Y", secondary_bone_axis="X")
     else:
-        # With bake_space_transform the mesh data would face -Z in Unity (checked with the eye positions); a half turn
-        # about Blender Z makes it face +Z. The turn is undone after writing so the review renders stay as modelled.
-        turn = Matrix.Rotation(math.pi, 4, "Z")
-        for obj in objects:
-            obj.data.transform(turn)
+        # Same reading as the rigged export in Unity's default import: the -Y front lands on +Z (eye positions, 2026-12-12).
         bpy.ops.export_scene.fbx(filepath=str(folder / f"{stem}.fbx"), use_selection=True, object_types={"MESH"},
                                  add_leaf_bones=False, axis_forward="-Z", axis_up="Y", apply_unit_scale=True,
                                  apply_scale_options="FBX_SCALE_UNITS", bake_space_transform=True,
                                  mesh_smooth_type="FACE", use_tspace=True, bake_anim=False)
-        for obj in objects:
-            obj.data.transform(turn.inverted())
     bpy.ops.export_scene.gltf(filepath=str(folder / f"{stem}.glb"), export_format="GLB", use_selection=True,
                               export_yup=True, export_animations=rigged)
     return {"boundsUnity": bounds}
@@ -982,7 +977,7 @@ def main(argv: list[str] | None = None) -> int:
     print(progress_line(len(names), len(names) + 1, "lineup"), flush=True)
     lineup(args.output, results)
     report = {"pieces": results, "lineup": "lineup.png", "silhouettes": "lineup_silhouette.png",
-              "unityAxes": "Unity (x, y, z) = Blender (-x, z, -y); faces +Z; pivot at bottom centre"}
+              "unityAxes": "Unity default import (Bake Axis Conversion off): Unity (x, y, z) = Blender (-x, z, -y); faces +Z; pivot at bottom centre"}
     (args.output / "creatures.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     print(progress_line(len(names) + 1, len(names) + 1, "done"), flush=True)
     return 0

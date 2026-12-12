@@ -85,6 +85,52 @@ def _check_video(data: dict[str, Any]) -> None:
         find_preset(data, default, kind="video")
 
 
+def mesh_models(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """TRELLIS.2 (``mesh``, which also holds the output settings every model shares) followed by the alternatives."""
+    mesh = data.get("mesh")
+    return ([mesh] if mesh else []) + list(data.get("meshModels", []))
+
+
+def default_mesh_model_id(data: dict[str, Any]) -> str:
+    """``defaultMeshModel`` names the generator a request without ``meshModel`` gets."""
+    models = mesh_models(data)
+    return data.get("defaultMeshModel") or (models[0].get("id", "trellis2") if models else "trellis2")
+
+
+def mesh_model(data: dict[str, Any], model_id: str | None = None) -> dict[str, Any]:
+    models = mesh_models(data)
+    model_id = model_id or default_mesh_model_id(data)
+    for model in models:
+        if model.get("id", "trellis2") == model_id:
+            return model
+    raise PresetError(f"알 수 없는 3D 모델입니다: {model_id}")
+
+
+def _check_mesh_models(data: dict[str, Any]) -> None:
+    ids = [model.get("id", "trellis2") for model in mesh_models(data)]
+    if len(set(ids)) != len(ids):
+        raise PresetError("3D 모델 id가 중복됩니다.")
+    if ids and default_mesh_model_id(data) not in ids:
+        raise PresetError(f"defaultMeshModel이 3D 모델 목록에 없습니다: {data.get('defaultMeshModel')}")
+    for model in data.get("meshModels", []):
+        estimator = model.get("cameraEstimator")
+        pins = [model.get("revision"), (model.get("code") or {}).get("commit"), (model.get("naf") or {}).get("commit"),
+                *(model.get("dependencies") or {}).values()]
+        if estimator is not None:
+            pins += [estimator.get("revision"), (estimator.get("code") or {}).get("commit"),
+                     (estimator.get("utils3d") or {}).get("commit")]
+        if not all(COMMIT.fullmatch(str(pin or "")) for pin in pins):
+            raise PresetError(f"{model['id']}: 가중치·코드·NAF·DINOv3·화각 추정기를 40자리 커밋으로 고정해야 합니다.")
+        if not re.fullmatch(r"[0-9a-f]{64}", str((model.get("naf") or {}).get("weightsSha256") or "")):
+            raise PresetError(f"{model['id']}: NAF 가중치 sha256을 기록해야 합니다.")
+        defaults = model.get("defaults") or {}
+        if defaults.get("pipelineType") not in model.get("pipelineTypes", []):
+            raise PresetError(f"{model['id']}: 기본 pipelineType이 pipelineTypes에 없습니다.")
+        fov = float(defaults.get("fovDegrees", -1))
+        if not (1 <= fov <= 120 or fov == 0 and estimator is not None):
+            raise PresetError(f"{model['id']}: 기본 fovDegrees는 1~120도여야 합니다(화각 추정기가 있으면 0도 된다).")
+
+
 def load_presets(path: Path = PRESETS_PATH) -> dict[str, Any]:
     data = json.loads(Path(path).read_text("utf-8"))
     for key in ("backgroundRemoval", "mesh"):
@@ -95,6 +141,7 @@ def load_presets(path: Path = PRESETS_PATH) -> dict[str, Any]:
     if "mesh" in data and (not isinstance(dependencies, dict) or set(dependencies) != required
                             or not all(COMMIT.fullmatch(str(value)) for value in dependencies.values())):
         raise PresetError("TRELLIS decoder와 DINOv3의 커밋을 고정해야 합니다.")
+    _check_mesh_models(data)
     models = image_models(data)
     if len({model["id"] for model in models}) != len(models):
         raise PresetError("이미지 모델 id가 중복됩니다.")

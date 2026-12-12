@@ -41,16 +41,88 @@ def test_image_params_use_consecutive_seeds_and_preset_outputs():
         prepare_image_params({"subject": "x", "count": 99}, load_presets())
 
 
+def test_image_model_revisions_are_the_ones_mflux_loads():
+    # mflux pins each built-in repo to one commit; the preset records that commit, so a mflux
+    # upgrade that moves a pin shows up here instead of as quietly different weights.
+    from mflux.models.common.resolution.model_revisions import ModelRevisions
+
+    data = load_presets()
+    for model in [data["imageModel"], *data["imageModels"]]:
+        if model.get("revision"):
+            assert ModelRevisions.PINNED[model["repo"]] == model["revision"], model["id"]
+
+
 def test_mesh_params_validate_choices():
     presets = load_presets()
-    params = prepare_mesh_params({"pipelineType": "1024", "textureSize": "2048", "meshSeed": 5}, presets)
+    params = prepare_mesh_params({"meshModel": "trellis2", "pipelineType": "1024", "textureSize": "2048", "meshSeed": 5}, presets)
     assert params.pop("meshModelConfig") == presets["mesh"]
     assert params.pop("backgroundRemovalConfig") == presets["backgroundRemoval"]
-    assert params == {"pipelineType": "1024", "textureSize": 2048, "targetFaces": 1000000,
+    assert params == {"meshModel": "trellis2", "pipelineType": "1024", "textureSize": 2048, "targetFaces": 1000000,
                       "sizeMeters": 1.0, "meshSeed": 5, "audit": False,
                       "gameFaces": 0, "gameTextureSize": 2048}
     with pytest.raises(PresetError):
-        prepare_mesh_params({"pipelineType": "4096"}, load_presets())
+        prepare_mesh_params({"meshModel": "trellis2", "pipelineType": "4096"}, load_presets())
+    with pytest.raises(PresetError, match="fovDegrees"):
+        prepare_mesh_params({"meshModel": "trellis2", "fovDegrees": 30}, presets)
+
+
+def test_pixal3d_1024_cascade_is_the_default_mesh_model():
+    """User-approved 2026-12-12 after the same-seed comparison with TRELLIS.2 1024 (docs/DECISIONS.md)."""
+    presets = load_presets()
+    params = prepare_mesh_params({"meshSeed": 5}, presets)
+    assert (params["meshModel"], params["pipelineType"], params["fovDegrees"]) == ("pixal3d", "1024_cascade", 20.0)
+    assert params["meshModelConfig"]["repo"] == "TencentARC/Pixal3D"
+    # Output settings stay shared with TRELLIS.2.
+    assert (params["textureSize"], params["targetFaces"], params["sizeMeters"]) == (4096, 1_000_000, 1.0)
+
+
+def test_unknown_default_mesh_model_is_refused(tmp_path):
+    import json
+
+    from local_assets_engine.paths import PRESETS_PATH
+
+    data = json.loads(PRESETS_PATH.read_text("utf-8"))
+    data["defaultMeshModel"] = "hunyuan3d"
+    path = tmp_path / "presets.json"
+    path.write_text(json.dumps(data), "utf-8")
+    with pytest.raises(PresetError, match="defaultMeshModel"):
+        load_presets(path)
+
+
+def test_pixal3d_takes_its_own_resolutions_and_a_camera_field_of_view():
+    presets = load_presets()
+    params = prepare_mesh_params({"meshModel": "pixal3d", "pipelineType": "1536_cascade", "meshSeed": 5}, presets)
+    assert params["meshModelConfig"]["repo"] == "TencentARC/Pixal3D"
+    assert (params["meshModel"], params["pipelineType"], params["fovDegrees"]) == ("pixal3d", "1536_cascade", 20.0)
+    assert prepare_mesh_params({"meshModel": "pixal3d", "fovDegrees": 12.5}, presets)["fovDegrees"] == 12.5
+    # 0 asks the camera estimator (MoGe-1); a fraction of a degree is a typo, not a lens.
+    assert prepare_mesh_params({"meshModel": "pixal3d", "fovDegrees": 0}, presets)["fovDegrees"] == 0
+    for bad in ({"pipelineType": "1024"}, {"fovDegrees": 0.5}, {"fovDegrees": -1}, {"fovDegrees": 170}):
+        with pytest.raises(PresetError):
+            prepare_mesh_params({"meshModel": "pixal3d", **bad}, presets)
+    with pytest.raises(PresetError, match="3D 모델"):
+        prepare_mesh_params({"meshModel": "hunyuan3d"}, presets)
+
+
+def test_alternative_mesh_models_must_pin_code_weights_and_naf(tmp_path):
+    import json
+
+    from local_assets_engine.paths import PRESETS_PATH
+
+    data = json.loads(PRESETS_PATH.read_text("utf-8"))
+    for breaks in (lambda m: m["naf"].update(commit="main"), lambda m: m["naf"].update(weightsSha256="x"),
+                   lambda m: m["code"].update(commit="v1"), lambda m: m.update(revision="main"),
+                   lambda m: m["defaults"].update(pipelineType="512"), lambda m: m.update(id="trellis2"),
+                   lambda m: m["cameraEstimator"].update(revision="main"),
+                   lambda m: m["cameraEstimator"]["code"].update(commit="v1"),
+                   lambda m: m["cameraEstimator"]["utils3d"].update(commit="main"),
+                   lambda m: (m.pop("cameraEstimator"), m["defaults"].update(fovDegrees=0))):
+        broken = json.loads(json.dumps(data))
+        breaks(broken["meshModels"][0])
+        path = tmp_path / "presets.json"
+        path.write_text(json.dumps(broken), "utf-8")
+        with pytest.raises(PresetError):
+            load_presets(path)
 
 
 def _block(size=200, box=(50, 60, 150, 140)):

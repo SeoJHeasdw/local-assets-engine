@@ -32,7 +32,7 @@ def test_category_presets_keep_background_and_existing_defaults():
         if preset.get("category") not in ("photo", "anime"):
             continue
         params = prepare_image_params({"subject": "a traveler", "preset": preset["id"]}, presets)
-        assert not params["removeBackground"] and params["imageModel"] == "flux2-klein-4b"
+        assert not params["removeBackground"] and params["imageModel"] == presets["imageModel"]["id"]
     legacy = prepare_image_params({"subject": "a sword"}, presets)
     assert legacy["preset"] == "item-icon" and legacy["removeBackground"]
     assert legacy["canvas"]["width"] == 512
@@ -57,9 +57,10 @@ def test_image_command_omits_options_the_model_does_not_set():
     assert not {"--quantize", "--mlx-cache-limit-gb", "--low-ram", "--steps"} & set(args)
 
 
-def test_repository_image_model_is_configured_for_this_machine():
+def test_default_image_model_is_flux3_klein_in_bf16():
+    """User-approved 2026-12-12 after the same-prompt comparison (docs/DECISIONS.md): no 8-bit, no MLX cache cap."""
     model = load_presets()["imageModel"]
-    assert model["quantize"] == 8 and model["mlxCacheLimitGb"]
+    assert (model["id"], model["quantize"], model["mlxCacheLimitGb"]) == ("flux3-image-klein", None, None)
 
 
 def write_candidate(directory, name, seed=None):

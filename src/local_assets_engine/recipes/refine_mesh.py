@@ -29,8 +29,10 @@ def prepare(params, presets, store):
         image = store.resolve_file(job_id, "mesh/input.png")
     except (JobNotFound, KeyError, StopIteration) as error:
         raise PresetError("감축 전 원본과 입력 이미지를 찾을 수 없습니다.") from error
-    selected = {**params, "pipelineType": meta["pipelineType"], "meshSeed": meta["seed"],
-                "sizeMeters": params.get("sizeMeters", meta["sizeMeters"])}
+    selected = {**params, "meshModel": meta.get("meshModel", "trellis2"), "pipelineType": meta["pipelineType"],
+                "meshSeed": meta["seed"], "sizeMeters": params.get("sizeMeters", meta["sizeMeters"])}
+    if meta.get("fovDegrees") is not None:
+        selected["fovDegrees"] = meta["fovDegrees"]
     normalized = {**prepare_mesh_params(selected, presets),
                   "source": {"jobId": job_id, "assetId": asset_id},
                   "statePath": str(state), "imagePath": str(image),
