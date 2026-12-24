@@ -89,3 +89,23 @@ def test_surface_colours_are_linear_and_bounded():
     assert attrs["color"].shape == (3, 3)
     assert (attrs["color"] >= 0).all() and (attrs["color"] <= 1).all()
     assert np.allclose(attrs["detail"].sum(axis=1), 1.0, atol=1e-6)
+
+
+def test_inward_normals_are_counted_where_the_surface_uses_them():
+    from local_assets_engine.tools.creature_build import inward_normal_share
+    normal = np.zeros((64, 64, 3))
+    normal[..., 2] = 1.0
+    normal[:32, :, 2] = 0.1  # the top half of the map (V above 0.5) faces inward
+    uv = np.array([[[0.1, 0.1], [0.9, 0.1], [0.5, 0.4]], [[0.1, 0.6], [0.9, 0.6], [0.5, 0.9]]])
+    assert inward_normal_share(normal, uv, np.array([1.0, 0.0])) == 0.0
+    assert inward_normal_share(normal, uv, np.array([0.0, 1.0])) == 1.0
+    assert abs(inward_normal_share(normal, uv, np.array([3.0, 1.0])) - 0.25) < 0.01
+
+
+@pytest.mark.parametrize("width, height", [(1.9, 1.74), (0.9, 0.8), (9.5, 2.6), (0.6, 1.5)])
+def test_lineup_camera_keeps_one_piece_or_the_whole_row_in_frame(width, height):
+    from local_assets_engine.tools.creature_build import lineup_view
+    middle, distance = lineup_view(width, height, 0.2, 3.0)
+    near = distance - 0.2  # the closest surface
+    assert middle == height / 2
+    assert near * 18 / 50 >= width / 2 and near * 18 / 50 / 3 >= height / 2

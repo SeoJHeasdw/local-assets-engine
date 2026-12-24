@@ -27,6 +27,9 @@ from .creature_shapes import (DETAIL_KINDS, PIECES, PLAYER_BONES, PLAYER_OUTFITS
 
 SLOTS = ("Body", "Eye", "Glow")
 FPS = 30
+# Bake rays start this far outside the game mesh, as a share of the height. The high surface lies within 0.4% of it;
+# from 1.5% (2.6 cm on the player) rays started beyond the other leg and baked its outside, a normal facing inward.
+CAGE = 0.005
 
 
 # ---------------------------------------------------------------- scene helpers
@@ -313,7 +316,7 @@ def bake_maps(spec: Spec, high, low, folder: Path, stem: str, outfit: bool) -> d
     high.data.materials.append(src)
     tex = bake_target(low, size)
     span = spec.height
-    common = dict(use_selected_to_active=True, cage_extrusion=0.015 * span, max_ray_distance=0.05 * span,
+    common = dict(use_selected_to_active=True, cage_extrusion=CAGE * span, max_ray_distance=0.05 * span,
                   margin=max(8, size // 64), use_clear=True)
     results = {}
 
@@ -356,6 +359,33 @@ def save_png(path: Path, rgb: np.ndarray, alpha: np.ndarray | None = None) -> No
     if alpha is not None:
         data = np.concatenate([data, np.clip(alpha, 0, 1)[..., None]], axis=2)
     Image.fromarray((data * 255 + 0.5).astype(np.uint8), "RGBA" if alpha is not None else "RGB").save(path)
+
+
+def inward_normal_share(normal: np.ndarray, uv: np.ndarray, area: np.ndarray, samples: int = 200_000) -> float:
+    """Share of the surface whose tangent-space normal points into the mesh: a bake ray hit the wrong surface.
+
+    ``normal`` holds the map top row first, ``uv`` the three corners of every triangle (V up), ``area`` their weight.
+    """
+    rng = np.random.default_rng(0)
+    face = rng.choice(len(area), samples, p=area / area.sum())
+    at = (uv[face] * rng.dirichlet((1, 1, 1), samples)[..., None]).sum(axis=1)
+    height, width = normal.shape[:2]
+    row = np.clip(((1 - at[:, 1]) * height).astype(int), 0, height - 1)
+    column = np.clip((at[:, 0] * width).astype(int), 0, width - 1)
+    return float((normal[row, column, 2] < 0.5).mean())
+
+
+def triangle_uvs(obj) -> tuple[np.ndarray, np.ndarray]:
+    """UV corners and area of every triangle."""
+    me = obj.data
+    me.calc_loop_triangles()
+    count = len(me.loop_triangles)
+    loops, area = np.empty(count * 3, dtype=np.int32), np.empty(count, dtype=np.float32)
+    me.loop_triangles.foreach_get("loops", loops)
+    me.loop_triangles.foreach_get("area", area)
+    uv = np.empty(len(me.loops) * 2, dtype=np.float32)
+    me.uv_layers.active.data.foreach_get("uv", uv)
+    return uv.reshape(-1, 2)[loops].reshape(count, 3, 2), area.astype(np.float64)
 
 
 def linear_to_srgb(c):
@@ -473,6 +503,7 @@ def build_piece(spec: Spec, out: Path, seed: int) -> dict:
 
     outfit = spec.name == "player"
     maps = bake_maps(spec, high, low, folder, name, outfit)
+    inward = inward_normal_share(maps["normal"], *triangle_uvs(low))
     files = write_maps(maps, folder, name, PLAYER_OUTFITS if outfit else None)
     base_key = "basecolor_a" if outfit else "basecolor"
     mats = slot_materials(spec, folder, files, name, base_key)
@@ -505,7 +536,7 @@ def build_piece(spec: Spec, out: Path, seed: int) -> dict:
 
     result = {"name": name, "template": spec.template, "note": spec.note, "heightTarget": spec.height,
               "lod0Triangles": triangles(final), "lod1Triangles": triangles(lod1), "bodyFaces": body_faces,
-              "texture": spec.texture, "slots": used, "files": files}
+              "texture": spec.texture, "slots": used, "inwardNormalShare": round(inward, 6), "files": files}
     bpy.data.objects.remove(high, do_unlink=True)
 
     if spec.name == "player":
@@ -923,12 +954,19 @@ def render_poses(rig, body, path: Path) -> None:
     sheet.save(path)
 
 
+def lineup_view(width: float, height: float, depth: float, aspect: float, lens: float = 50.0) -> tuple[float, float]:
+    """Target height and camera distance that keep the whole row in a 36 mm wide frame."""
+    half = 18.0 / lens
+    distance = max(width / 2 / half, height / 2 / (half / aspect)) * 1.08 + depth
+    return height / 2, distance
+
+
 def lineup(out: Path, results: dict) -> Path:
     """Every built piece side by side at true scale, in colour and as silhouettes."""
     reset()
     scene = bpy.context.scene
     studio(scene)
-    x = 0.0
+    x = top = front = 0.0
     placed = []
     for name, info in results.items():
         stem = info["name"]
@@ -947,10 +985,10 @@ def lineup(out: Path, results: dict) -> Path:
             if o.parent is None:
                 o.location.x += shift
         x += width / 2 + 0.12
+        top, front = max(top, pts[:, 2].max()), max(front, -pts[:, 1].min())
         placed += meshes
-    lens = 50.0
-    half_fov = math.atan(18.0 / lens)
-    cam = camera(scene, (x / 2, 0, 0.8), (x / 2) / math.tan(half_fov) * 1.08, 0, 4, lens)
+    middle, distance = lineup_view(x, top, front, 1800 / 600)
+    camera(scene, (x / 2, 0, middle), distance, 0, 4)
     path = out / "lineup.png"
     render(scene, path, 1800, 600)
     black = flat_material("Silhouette", "#000000", 1.0)

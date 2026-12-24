@@ -87,6 +87,7 @@ const FINDING_TEXT = {
   "mesh.game_shape_error": (p) => `품질본과의 표면 거리가 95% 지점에서 ${mm(p.p95Meters)}입니다.`,
   "mesh.game_geometry_lost": (p) => `품질본에서 보이던 면의 ${((p.lostFraction || 0) * 100).toFixed(1)}%가 게임용에서 메워지거나 사라졌습니다(최대 ${mm(p.lostMaxMeters)}). 틈·홈·얇은 부분을 검수판에서 확인하세요.`,
   "mesh.game_bake_misses": (p) => `UV 영역의 ${((p.missFraction || 0) * 100).toFixed(1)}%에서 굽기 광선이 품질본에 닿지 않았습니다.`,
+  "mesh.inward_normals": (p) => `표면의 ${((p.share || 0) * 100).toFixed(2)}%에서 노멀맵이 메시 안쪽을 향합니다. 다리 사이나 손가락 틈처럼 좁은 곳이 검게 보이는지 확인하세요.`,
   "mesh.kit_triangles": (p) => `건축 부품 삼각형 ${(p.triangles || 0).toLocaleString()}개가 기준 ${(p.limit || 0).toLocaleString()}개를 넘습니다. 배치물 예산을 확인하세요.`,
   "mesh.game_export_mismatch": (p) => `내보낸 파일을 다시 불러오니 굽은 결과와 다릅니다: ${(p.problems || []).join(", ")}`,
   "mesh.pose_leveled": (p) => `입력 시점대로 놓인 메시를 바닥면에 맞춰 ${p.tiltDegrees}° 세우고 ${p.turnDegrees}° 돌렸습니다. 여섯 방향 보기에서 바닥과 정면을 확인하세요.`,

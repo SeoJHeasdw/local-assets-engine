@@ -65,7 +65,8 @@ maxmax 크리처 키트는 `run creature-kit --params '{}'`로 만든다(`pieces
 
 Moonlight용 수공예 키트는 CLI에서 `run market-kit --params '{"seed":221022}'`로 만든다.
 `pieces`로 일부만 고를 수 있다(예: `["player","stall","lantern_paper"]`). 생성된 `market/market.json`에
-부품별 재질 역할과 실제 Unity 경계가 있고 `market/review.png`에서 전체를 본다. 캐릭터는 뼈대 리깅 대신
+부품별 재질 역할과 실제 Unity 경계가 있고 `market/review.png`에서 전체를 본다. 2026-12-24 이전에 만든
+키트와는 공유 색 맵이 달라 부품을 섞지 않고 32종을 함께 바꾼다. 캐릭터는 뼈대 리깅 대신
 머리·눈·발·팔을 분리해 기존 부품 애니메이션에 연결한다. 컨셉 이미지에서 형상을 추론하는 경로는
 기존 `image-to-3d`이며, `market-kit`의 형상은 명시적인 절차 모델이다.
 

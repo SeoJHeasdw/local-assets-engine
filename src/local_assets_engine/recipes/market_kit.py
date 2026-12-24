@@ -39,7 +39,7 @@ def run(ctx):
                                  'fbx': ctx.rel(folder/item['fbx']),
                                  'icon': ctx.rel(folder/item['icon']),
                                  'reviewFile': ctx.rel(folder/'review.png'),
-                                 'processingVersion': 1})
+                                 'processingVersion': 2})
         if item['triangles'] > 24000:
             ctx.add_finding(severity='warn', code='mesh.market_triangles', asset_id=asset['id'],
                             where=name, params={'triangles': item['triangles']},

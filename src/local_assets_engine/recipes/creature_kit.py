@@ -15,6 +15,9 @@ if TYPE_CHECKING:
 PIECES = ("lumbo", "glimmer", "peeper", "thornling", "mossbun", "bramblehog", "nightling", "night_giant", "player")
 # maxmax PERFORMANCE asset budget (LOD0 triangles). Findings only; nothing is rejected.
 BUDGET = {"creature": (3000, 8000), "player": (10000, 15000)}
+# Share of the surface whose baked normal faces into the mesh. The backs of the catchlights, sunk into the eyes, are
+# up to 0.053% of a correct bake (2026-12-24); the player whose thighs turned black had 0.30%.
+INWARD_NORMALS_WARN = 0.001
 
 
 def prepare(params: dict[str, Any], presets: dict[str, Any], store: "JobStore") -> tuple[dict[str, Any], str]:
@@ -39,7 +42,8 @@ def run(ctx: "JobContext") -> None:
                                   "variant": "creature-kit", "name": item["name"], "piece": name,
                                   "template": item["template"], "note": item["note"],
                                   "stats": {"lod0Triangles": item["lod0Triangles"], "lod1Triangles": item["lod1Triangles"],
-                                            "texture": item["texture"], "boundsUnity": item["boundsUnity"]},
+                                            "texture": item["texture"], "boundsUnity": item["boundsUnity"],
+                                            "inwardNormalShare": item["inwardNormalShare"]},
                                   "slots": item["slots"], "animations": item.get("animations", []),
                                   "files": {key: ctx.rel(piece / value) for key, value in item["files"].items()},
                                   "lineupFile": ctx.rel(folder / report["lineup"]),
@@ -50,6 +54,10 @@ def run(ctx: "JobContext") -> None:
             ctx.add_finding(severity="warn", code="mesh.creature_triangles", where=name, asset_id=asset["id"],
                             params={"triangles": item["lod0Triangles"], "budget": [low, high]},
                             evidence=[piece / "piece.json"])
+        if item["inwardNormalShare"] > INWARD_NORMALS_WARN:
+            ctx.add_finding(severity="warn", code="mesh.inward_normals", where=name, asset_id=asset["id"],
+                            params={"share": item["inwardNormalShare"]},
+                            evidence=[piece / item["files"]["normal"], piece / "preview.png"])
 
 
 CREATURE_KIT = Recipe("creature-kit", "maxmax 크리처 키트", prepare, run)

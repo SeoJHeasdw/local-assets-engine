@@ -274,6 +274,7 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `mesh.game_shape_error` (`warn`) | `game-asset`의 저면 메시와 품질본의 보이는 면 사이 95% 표면 거리가 가장 긴 변의 2%를 넘었다 | `p95Meters`, `p95Relative` |
 | `mesh.game_geometry_lost` (`warn`) | 품질본에서 보이던 면 표본의 0.1% 이상이 게임용에서 메워지거나 사라졌다(홈·틈·얇은 부분) | `lostFraction`, `lostMaxMeters` |
 | `mesh.game_bake_misses` (`warn`) | UV가 덮는 텍셀의 1%보다 많은 곳에서 굽기 광선이 품질본에 닿지 않았다(`game/bake-misses.png`) | `missFraction` |
+| `mesh.inward_normals` (`warn`) | `creature-kit`에서 노멀맵이 메시 안쪽을 향하는 표면이 0.1%를 넘었다(굽기 광선이 맞은편 표면에 닿음) | `share` |
 | `mesh.game_export_mismatch` (`fail`) | 내보낸 GLB·FBX를 다시 불러오니 면 수·크기·텍스처 수가 굽은 결과와 다르다 | `problems` |
 | `mesh.scan_stretched` (`warn`) | 스캔 원본의 높이:폭을 맞추느라 가로를 20%보다 더 늘리거나 줄였다 | `stretchXY` |
 | `mesh.tree_budget` (`warn`) | 나무가 `trees.budget`을 벗어났다: LOD0 삼각형, LOD0 줄기·가지 삼각형, LOD1·2 비율(±0.05), 그루터기 삼각형 | `outside`, `budget` |
@@ -499,6 +500,8 @@ Unity 자동 매핑은 가중치 없는 뼈를 건너뛰고, 가슴 뼈가 하�
 작업복은 회색 영역 마스크로 색 맵 4장(`T_player_<a~d>_basecolor`)을 만든다. 크리처는 Blender −Y를 보고 만들어
 Unity 기본 가져오기에서 +Z가 앞이다(눈 위치로 확인). 원점은 바닥 가운데다. 산출물은
 `creatures/<id>/`의 FBX·GLB·PNG·`preview.png`·`piece.json`·`piece.blend`와 `creatures.json`·`lineup*.png`이다.
+굽기 광선은 저면 메시에서 가장 긴 변의 0.5%만 띄워 쏜다(`CAGE`). 더 띄우면 다리 사이 같은 좁은 틈에서 광선이
+맞은편 표면을 지나 출발해 노멀이 안쪽을 향한다. `piece.json`의 `inwardNormalShare`가 그런 표면의 비율이다.
 삼각형이 maxmax 예산(크리처 3천~8천, 플레이어 1만~1.5만)을 벗어나면 findings로 알린다.
 
 ### 수공예 야시장 키트 (`market-kit`)
@@ -507,12 +510,23 @@ Unity 기본 가져오기에서 +Z가 앞이다(눈 위치로 확인). 원점은
 `tools/market_build.py`는 기존 단일 생성 차선과 측정 프로세스 안에서 Blender로 절차 모델·공유 재질·반복 질감을 만든다.
 외부 모델이나 데이터를 내려받지 않는다. 이미지 생성·TRELLIS 품질 기본값은 바꾸지 않는다.
 
+형상은 numpy만 쓰는 `tools/market_craft.py`(소품), `market_figures.py`(캐릭터·의상), `market_street.py`(거리·건축)에,
+공용 도구는 `craft_shapes.py`·`market_parts.py`에 있다. `craft_maps.py`가 재질 역할을 소유한다. UV를 미터 단위로 펴서(`TILE`, 나뭇결은 U 방향, 털은 V 방향) 모든 부품이 같은
+배율로 재질을 나눠 쓰고, 역할마다 `T_<역할>.png`(1024² 또는 512²)에 `_normal.png`(OpenGL +Y)와 `_metallicsmoothness.png`
+(R 금속성, G 미세 틈 가림, A 매끈함)를 쓴다.
+게임이 의지하는 값은 노드 이름(`Light`, `Canopy`, `Valance`, `Scallop`), 재색칠 역할(`Tint`, `FurTint`), 소품이 놓이는
+천 윗면 1.4075 m, 글자가 놓이는 간판 면이다. `market.json`의 `version` 1(2026-12-24 이전 작업)과는 같은 이름의 색 맵이
+다르므로 `textures/`를 섞지 않는다.
+
 산출물은 `market/SM_<부품>.fbx`·`.glb`, `textures/T_<역할>.png`, `preview_<부품>.png`,
 투명 `icons/<부품>.png`, `review.png`, `market.json`이다. 각 FBX를 다시 불러와 삼각형 수와 경계를 비교한다.
 `market.json`은 재질의 색·거칠기·금속성, 메시 노드별 재질 역할, Unity 경계, 내보내기 차이를 소유한다.
 좌표는 Unity (x,y,z) = Blender (X,Z,Y), 미터이며 캐릭터의 눈·발·팔 등 움직일 부품의 원점을 보존한다.
-이 좌표 계약을 맞추기 위해 FBX를 쓸 때 선택한 루트에 Blender Z축 180° 보정을 적용한다. FBX를 다시
+이 좌표 계약을 맞추기 위해 FBX를 쓸 때 선택한 부품에 Blender Z축 180° 보정을 적용한다. FBX를 다시
 불러온 검사는 이 보정 자세와 비교하고, GLB·검수 렌더를 쓰기 전에 원래 자세를 복원한다.
+보정은 메시를 돌려 넣고 노드 회전은 0으로 둔다. 게임이 귀·발·가방의 회전을 0에서부터 정하므로, 노드를 돌리면 앞뒤가
+다른 부품이 뒤집힌다. 고양이 `Pointy Ear`만 게임이 기본 자세에 더해 돌리므로 노드를 돌린다.
+움직이는 부품에 붙은 것(귀 안쪽, 장화 밑창, 가방 덮개)은 그 부품의 자식이라 함께 움직인다.
 고정 메시를 재질별로 묶거나 충돌체·상호작용·빛을 연결하는 작업은 게임 쪽 가져오기 도구의 책임이다.
 자동 내보내기 실패는 findings로 올리며 승인으로 바꾸지 않는다.
 
