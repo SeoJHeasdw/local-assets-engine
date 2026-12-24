@@ -28,7 +28,7 @@ def variant(job: dict[str, Any], stage: dict[str, Any]) -> str:
         return f"faces {params.get('targetFaces')}"
     if stage["name"] == "cutout" and (background := params.get("backgroundRemovalConfig")):
         return f"{background.get('repo')} @{str(background.get('revision') or '?')[:8]}"
-    if stage["name"] in ("video", "video-decode"):
+    if stage["name"] in ("video-encode", "video", "video-decode"):
         model = params.get("videoModelConfig") or {}
         # 증류판은 원본 스냅샷에 DiT만 바꿔 끼우므로 DiT 커밋이 실행 조건을 가른다.
         revision = (model.get("transformer") or model).get("revision")
@@ -62,7 +62,7 @@ def execution_conditions(job: dict[str, Any], stage: dict[str, Any]) -> str:
               "gameTextureSize", "sizeMeters", "processingVersion")
     if name == "generate":
         keys = ("imageModel", "imageModelConfig", "width", "height", "count")
-    elif name in ("video", "video-decode"):
+    elif name in ("video-encode", "video", "video-decode"):
         keys = ("videoModel", "videoModelConfig", "width", "height", "frames", "fps", "steps", "guidance", "concept")
     elif name == "previz":
         keys = ("renderer", "width", "height", "fps", "samples", "shots", "assets", "clay", "aux", "animatic")
@@ -151,6 +151,10 @@ def bench_rows(store: JobStore, limit: int = 10_000) -> list[dict[str, Any]]:
         systems = [stage["system"] for stage in stages if isinstance(stage.get("system"), dict)]
         swaps = [system["peakSwapBytes"] for system in systems if system.get("peakSwapBytes") is not None]
         free = [system["minFreePercent"] for system in systems if system.get("minFreePercent") is not None]
+        # 열 압력이 높음 이상이던 표본 비율. 이 비율이 큰 줄의 시간은 감속된 칩의 시간일 수 있다.
+        thermal = [system for system in systems if system.get("thermalSamples")]
+        heavy = sum(system.get("heavyThermalSamples", 0) for system in thermal)
+        samples = sum(system["thermalSamples"] for system in thermal)
         rows.append({
             "stage": name,
             "label": stages[-1].get("label", name),
@@ -163,5 +167,8 @@ def bench_rows(store: JobStore, limit: int = 10_000) -> list[dict[str, Any]]:
             "maxPeakSwapBytes": max(swaps) if swaps else None,
             "minFreePercent": min(free) if free else None,
             "systemRuns": len(systems),
+            "maxThermalPressure": max(system.get("peakThermalPressure", 0) for system in thermal) if thermal else None,
+            "heavyThermalPercent": round(100 * heavy / samples) if samples else None,
+            "thermalRuns": len(thermal),
         })
     return rows

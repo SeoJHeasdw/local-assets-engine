@@ -62,11 +62,16 @@ OUT_OF_MEMORY_MARKERS = ("insufficient memory", "out of memory")
 
 # 단계가 도는 동안 기기 전체 메모리를 보는 간격(초).
 SYSTEM_SAMPLE_S = 5.0
+# macOS 열 압력(OSThermalPressureLevel, macOS 값): 0 정상, 1 보통, 2 높음(Heavy), 3 위험, 4 절전.
+# 높음부터는 macOS가 칩 성능을 낮출 수 있어, 그동안 잰 시간은 장비의 온전한 속도가 아니다.
+THERMAL_PRESSURE_NAME = b"com.apple.system.thermalpressurelevel"
+THERMAL_HEAVY = 2
+THERMAL_MAX_LEVEL = 4
 
 
 class SystemSampler:
-    """Whole-machine memory while a stage runs: swap in use, the free share and the RSS of the stage's
-    process tree.
+    """Whole-machine state while a stage runs: swap in use, the free share, the RSS of the stage's
+    process tree and macOS thermal pressure (the peak level and how many samples were heavy or worse).
 
     The footprint from ``time`` is one process's own peak and stays the stage's measurement. These
     show whether the machine as a whole ran short (a 1024 model swapping on 36GB); they overlap with
@@ -101,6 +106,10 @@ class SystemSampler:
                                    ("peakTreeRssBytes", tree, max)):
             if value is not None:
                 self.peaks[key] = value if key not in self.peaks else better(self.peaks[key], value)
+        if (thermal := _thermal_pressure()) is not None:
+            self.peaks["peakThermalPressure"] = max(self.peaks.get("peakThermalPressure", thermal), thermal)
+            self.peaks["thermalSamples"] = self.peaks.get("thermalSamples", 0) + 1
+            self.peaks["heavyThermalSamples"] = self.peaks.get("heavyThermalSamples", 0) + (thermal >= THERMAL_HEAVY)
         self.samples += 1
 
     def stop(self) -> dict[str, int] | None:
@@ -142,6 +151,26 @@ def _free_percent() -> int | None:
     # macOS memory_pressure의 "System-wide memory free percentage"와 같은 값이다.
     level = _sysctl("kern.memorystatus_level", ctypes.c_int())
     return int(level.value) if level is not None else None
+
+
+def _thermal_pressure() -> int | None:
+    import ctypes
+    import ctypes.util
+
+    # notifyutil -g com.apple.system.thermalpressurelevel과 같은 값이다. 권한 없이 읽는다.
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c"))
+        token, state = ctypes.c_int(), ctypes.c_uint64()
+        if libc.notify_register_check(THERMAL_PRESSURE_NAME, ctypes.byref(token)) != 0:
+            return None
+        try:
+            if libc.notify_get_state(token, ctypes.byref(state)) != 0:
+                return None
+        finally:
+            libc.notify_cancel(token)
+    except (OSError, AttributeError):
+        return None
+    return int(state.value) if state.value <= THERMAL_MAX_LEVEL else None
 
 
 def _tree_rss_bytes(group: int | None) -> int | None:

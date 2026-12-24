@@ -802,15 +802,19 @@ function benchHtml(rows) {
   // 기기 전체 메모리(스왑·여유)는 표본이 있는 실행만의 값이다. 일부 실행만 있으면 표시한다.
   const sampled = (text, row) => (text === "–" || row.systemRuns >= row.runs ? text
     : `<span data-tip="${escapeHtml(`기기 메모리 표본 ${row.systemRuns}/${row.runs}회`)}">${text}*</span>`);
+  // macOS 열 압력이 높음(Heavy) 이상이던 표본 비율. 높으면 그 시간은 감속된 칩의 시간일 수 있다.
+  const thermal = (row) => (row.heavyThermalPercent == null ? "–"
+    : `<span data-tip="${escapeHtml(`열 압력 표본 ${row.thermalRuns}/${row.runs}회 · 높음 이상이면 macOS가 성능을 낮출 수 있음`)}">${row.heavyThermalPercent}%${row.thermalRuns < row.runs ? "*" : ""}</span>`);
   const swap = (bytes) => (bytes === 0 ? "0 B" : formatBytes(bytes ?? NaN));
   return `<div class="table-wrap"><table>
-    <thead><tr><th>단계</th><th>조건</th><th>횟수</th><th>중앙값</th><th>최대</th><th>최대 메모리</th><th>스왑 최대</th><th>여유 최저</th></tr></thead>
+    <thead><tr><th>단계</th><th>조건</th><th>횟수</th><th>중앙값</th><th>최대</th><th>최대 메모리</th><th>스왑 최대</th><th>여유 최저</th><th>열 높음</th></tr></thead>
     <tbody>${rows.map((row) => `<tr>
       <td>${escapeHtml(row.label)}</td><td>${escapeHtml(row.variant || "–")}${row.differs ? `<small class="bench-differs">${escapeHtml(row.differs)}</small>` : ""}</td>
       <td class="num">${row.runs}</td>
       <td class="num">${formatDuration(row.medianSeconds)}</td><td class="num">${formatDuration(row.maxSeconds)}</td>
       <td class="num">${formatBytes(row.maxPeakMemoryBytes)}</td><td class="num">${sampled(swap(row.maxPeakSwapBytes), row)}</td>
-      <td class="num">${sampled(row.minFreePercent == null ? "–" : `${row.minFreePercent}%`, row)}</td></tr>`).join("")}</tbody>
+      <td class="num">${sampled(row.minFreePercent == null ? "–" : `${row.minFreePercent}%`, row)}</td>
+      <td class="num">${thermal(row)}</td></tr>`).join("")}</tbody>
   </table></div>`;
 }
 

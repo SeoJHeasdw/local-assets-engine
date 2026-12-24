@@ -1,9 +1,10 @@
-"""Video recipes: a first frame and a prompt → one Wan2.2 TI2V clip.
+"""Video recipes: a first frame and a prompt → one clip (LTX-2.5, MiniMax H3 or Wan2.2 TI2V).
 
 ``text-to-video`` draws the first frame with the image model, the same concept
 step as ``text-to-3d``, then animates it. ``image-to-video`` starts from an
-existing image. Both run the model in its own environment through
-``workers/video_runner.py`` under the measured stage runner.
+existing image. Both run the chosen model in its own environment through its
+worker (``ltx_runner``, ``h3_runner``, ``video_runner``) under the measured
+stage runner.
 
 The first frame fixes the composition, so shot size and angle go into the
 concept prompt as well as the video prompt; camera movement only makes sense
@@ -15,6 +16,7 @@ may send ``videoPrompt`` to replace the assembled text verbatim.
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -23,9 +25,9 @@ from PIL import Image
 
 from .. import imaging
 from ..measure import PROGRESS_PREFIX, StageFailed, is_gpu_busy, parse_progress, was_killed
-from ..paths import ltx_python, video_python
-from ..presets import (CAMERA_PARTS, PresetError, build_prompt, find_preset, find_video_model, video_multiples,
-                       video_quality)
+from ..paths import h3_python, ltx_python, video_python
+from ..presets import (CAMERA_PARTS, PresetError, build_prompt, find_preset, find_video_model, snap_frames,
+                       video_frame_rule, video_multiples, video_quality)
 from .base import Recipe, bool_param, float_param, int_param, seed_param
 from .image import generate_candidates, prepare_image_params, resolve_image_source
 
@@ -35,9 +37,13 @@ if TYPE_CHECKING:
 
 WORKER = Path(__file__).resolve().parents[1] / "workers" / "video_runner.py"
 LTX_WORKER = Path(__file__).resolve().parents[1] / "workers" / "ltx_runner.py"
-# 증류 모델의 정해진 일정. dfr: LTX-2.5 절반 해상도 8스텝 + 디테일 3스텝.
-FIXED_SAMPLERS = ("dfr",)
+H3_WORKER = Path(__file__).resolve().parents[1] / "workers" / "h3_runner.py"
+# 증류 모델의 정해진 일정. dfr: LTX-2.5 절반 해상도 8스텝 + 디테일 3스텝,
+# hyperflow: MiniMax H3의 8스텝 LoRA(시그마 격자 9점).
+FIXED_SAMPLERS = ("dfr", "hyperflow")
 MAX_TEXT = 2000
+# H3의 공식 형식은 장면·소리·음악 세 칸을 빈 줄로 나눈 글이고, 장면 칸이 시간 순서의 샷 설명이라 길다.
+MAX_H3_PROMPT = 8000
 DEFAULT_PRESET = "video-cinematic"
 
 
@@ -48,6 +54,18 @@ def text_param(params: dict[str, Any], key: str, limit: int = MAX_TEXT) -> str:
     if not isinstance(value, str):
         raise PresetError(f"{key}는 글자여야 합니다.")
     value = " ".join(value.split())
+    if len(value) > limit:
+        raise PresetError(f"{key}는 {limit}자 이하여야 합니다.")
+    return value
+
+
+def structured_text_param(params: dict[str, Any], key: str, limit: int) -> str:
+    """Like ``text_param`` but keeps line breaks (one blank line at most), for prompts whose fields are paragraphs."""
+    value = params.get(key)
+    if not isinstance(value, str):
+        return text_param(params, key, limit)
+    lines = [" ".join(line.split()) for line in value.strip().splitlines()]
+    value = re.sub(r"\n{3,}", "\n\n", "\n".join(lines))
     if len(value) > limit:
         raise PresetError(f"{key}는 {limit}자 이하여야 합니다.")
     return value
@@ -87,7 +105,7 @@ def prepare_video_params(params: dict[str, Any], presets: dict[str, Any], *, por
     # width·height는 장면 크기다. 최종 단계는 같은 장면을 2배 해상도로 마무리한다(LTX spatialUpscalings 2).
     scale = int(quality["spatialUpscalings"]) if quality else 1
     default_width, default_height = (model["height"], model["width"]) if portrait else (model["width"], model["height"])
-    size_multiple, frame_multiple = video_multiples(model)
+    size_multiple, _ = video_multiples(model)
     width = int_param(params, "width", default_width, 256, 2048)
     height = int_param(params, "height", default_height, 256, 2048)
     # Wan은 VAE 16배 × 패치 2라 32의 배수, LTX DFR은 1단계가 절반 해상도라 64의 배수만 그대로 쓴다.
@@ -95,8 +113,8 @@ def prepare_video_params(params: dict[str, Any], presets: dict[str, Any], *, por
     width, height = width - width % size_multiple, height - height % size_multiple
     if width * height > model["maxPixels"]:
         raise PresetError(f"가로×세로는 {model['maxPixels']:,}픽셀({model['width']}×{model['height']}) 이하여야 합니다.")
-    frames = int_param(params, "frames", model["frames"], frame_multiple + 1, model["maxFrames"])
-    frames -= (frames - 1) % frame_multiple
+    frames = int_param(params, "frames", model["frames"], video_frame_rule(model)[1], model["maxFrames"])
+    frames = snap_frames(model, frames)
     steps = int_param(params, "steps", model["steps"], 1, 100)
     guidance = float_param(params, "guidance", model["guidance"], 1.0, 20.0)
     negative = text_param(params, "negativePrompt") if "negativePrompt" in params else model.get("negativePrompt", "")
@@ -105,6 +123,12 @@ def prepare_video_params(params: dict[str, Any], presets: dict[str, Any], *, por
         # 증류 모델은 정해진 스텝에서만 배웠고 CFG 없이 돈다. 다른 값을 조용히 무시하지 않고 거절한다.
         raise PresetError(f"{model['label']}은 {model['steps']}스텝·CFG 없음으로 고정입니다. "
                           "steps·guidance·negativePrompt를 비워 두세요.")
+    if model.get("runtime") == "minimax-h3":
+        if guidance != 1.0 or negative:
+            # CFG까지 증류된 체크포인트라 스텝마다 한 번만 계산하고 부정 프롬프트를 받는 자리가 없다.
+            raise PresetError(f"{model['label']}은 CFG 없이 돕니다. guidance·negativePrompt를 비워 두세요.")
+        if steps < 2:
+            raise PresetError(f"{model['label']}의 steps는 2 이상이어야 합니다(0을 포함한 시그마 격자 점의 수).")
     return {
         "videoModel": model["id"],
         # 요청이 대기하는 동안 설정 파일이 바뀌어도 고른 조건으로 실행한다.
@@ -117,10 +141,12 @@ def prepare_video_params(params: dict[str, Any], presets: dict[str, Any], *, por
 
 
 def prepare_video_prompt(params: dict[str, Any], presets: dict[str, Any], *, subject: str, style: str) -> dict[str, Any]:
+    h3 = find_video_model(presets, params.get("videoModel")).get("runtime") == "minimax-h3"
     camera = camera_param(params, presets)
     motion = text_param(params, "motion")
     sentence = camera_text(camera, presets)
-    edited = text_param(params, "videoPrompt")
+    edited = (structured_text_param(params, "videoPrompt", MAX_H3_PROMPT) if h3
+              else text_param(params, "videoPrompt"))
     prompt = edited or build_video_prompt(subject, motion, sentence, style)
     if not prompt:
         raise PresetError("무엇이 어떻게 움직일지 적어 주세요.")
@@ -128,6 +154,15 @@ def prepare_video_prompt(params: dict[str, Any], presets: dict[str, Any], *, sub
         "camera": camera, "motion": motion, "videoPrompt": prompt, "videoPromptEdited": bool(edited),
         "videoPromptParts": {"subject": subject, "motion": motion, "camera": sentence, "style": style},
     }
+
+
+def environment(runtime: str) -> tuple[Path, str]:
+    """The runtime's own Python and the script that makes it."""
+    if runtime == "ltx-2":
+        return ltx_python(), "scripts/setup_ltx.sh"
+    if runtime == "minimax-h3":
+        return h3_python(), "scripts/setup_h3.sh"
+    return video_python(), "scripts/setup_video.sh"
 
 
 def video_progress(line: str) -> tuple[float | None, str | None] | None:
@@ -153,10 +188,10 @@ def explain_video_failure(failure: StageFailed) -> str:
 def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
               concept_asset_id: str | None = None) -> dict[str, Any]:
     model = p["videoModelConfig"]
-    ltx = model.get("runtime") == "ltx-2"
-    python = ltx_python() if ltx else video_python()
+    runtime = model.get("runtime", "diffusers")
+    ltx = runtime == "ltx-2"
+    python, script = environment(runtime)
     if not python.exists():
-        script = "scripts/setup_ltx.sh" if ltx else "scripts/setup_video.sh"
         raise RuntimeError(f"영상 엔진이 설치되지 않았습니다. docs/SETUP.md의 {script}를 실행하세요.")
     video_dir = ctx.dir / "video"
     video_dir.mkdir(exist_ok=True)
@@ -185,6 +220,17 @@ def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
         # 공식 DFR 파이프라인은 모델을 차례로 올리고 내리며 복원까지 한 번에 한다. 한 측정 단계다.
         worker = LTX_WORKER
         stages = (("video", f"영상 생성 ({model['label']})", None, size),)
+    elif runtime == "minimax-h3":
+        request.update(steps=p["steps"], stepLora=model.get("stepLora"))
+        worker = H3_WORKER
+        # 33B 영상 모델과 32B 문장 인코더가 메모리에 함께 들어가지 않는다. 단계마다 새 프로세스라
+        # 앞 모델이 남긴 MPS 메모리가 다음 모델에 겹치지 않고, 시간·최대 메모리가 따로 남는다.
+        stages = (
+            ("video-encode", f"설명 해석 ({model['label']})", "encode",
+             "Qwen3-VL 32B" + (" · 첫 프레임 VAE" if input_path else "")),
+            ("video", f"영상·소리 생성 ({model['label']})", "denoise", size),
+            ("video-decode", f"프레임·소리 복원 ({model['label']})", "decode", "타일 복원 · AAC"),
+        )
     else:
         request.update(
             dtype=model.get("dtype"), vaeDtype=model.get("vaeDtype"), negativePrompt=p["negativePrompt"],
@@ -220,8 +266,10 @@ def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
             "mode": result["mode"], "pipeline": result["model"].get("pipeline"),
             "scheduler": result["model"].get("scheduler"), "flowShift": result["model"].get("flowShift"),
             "sampler": result["model"].get("sampler"),
-            "vaeTiling": result["model"].get("vaeTiling"), "runtime": model.get("runtime", "diffusers"),
-            "detailingLora": result["model"].get("detailingLora"), "audio": result.get("audio"),
+            "vaeTiling": result["model"].get("vaeTiling"), "runtime": runtime,
+            "workflow": result["model"].get("workflow"),
+            "detailingLora": result["model"].get("detailingLora"), "stepLora": result["model"].get("stepLora"),
+            "audio": result.get("audio"),
             "videoQuality": p.get("videoQuality"), "spatialUpscalings": result["model"].get("spatialUpscalings"),
             "sceneWidth": p["width"], "sceneHeight": p["height"],
             # 파이프라인이 실제로 받은 문장. 다음 요청의 videoPrompt로 고쳐 보낼 수 있다.

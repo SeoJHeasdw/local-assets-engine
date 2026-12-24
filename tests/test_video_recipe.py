@@ -42,8 +42,25 @@ request = worker.load_request(Path(sys.argv[sys.argv.index("--request") + 1]))
 assert "--phase" not in sys.argv
 worker.run(request, FakeLtxBackend(fake_cache(Path(request["outputDir"]) / "hub")), verifier=fake_verifier)
 """
+FAKE_H3_WORKER = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(TESTS)!r})
+from test_h3_worker import FakeH3Backend, fake_snapshot, fake_writer
+from local_assets_engine.workers import h3_runner as worker
+
+request = worker.load_request(Path(sys.argv[sys.argv.index("--request") + 1]))
+backend = FakeH3Backend(fake_snapshot(Path(request["outputDir"]) / "hub"))
+phase = sys.argv[sys.argv.index("--phase") + 1]
+if phase == "decode":
+    worker.run_decode(request, backend, writer=fake_writer)
+else:
+    {{"encode": worker.run_encode, "denoise": worker.run_denoise}}[phase](request, backend)
+"""
 LTX = "ltx-2.5-dfr"
 WAN = "wan2.2-ti2v-5b"
+H3 = "minimax-h3"
+HYPERFLOW = "minimax-h3-hyperflow"
 
 
 def presets():
@@ -67,7 +84,7 @@ def test_default_is_ltx_previz_and_the_wan_original_keeps_the_model_card_default
     default = presets()["videoModel"]
     assert default["id"] == LTX and default["quality"] == "previz"
     assert [(q["id"], q["spatialUpscalings"]) for q in default["qualities"]] == [("previz", 1), ("final", 2)]
-    assert [m["id"] for m in presets()["videoModels"]] == [WAN, "wan2.2-ti2v-5b-tiled"]
+    assert [m["id"] for m in presets()["videoModels"]] == [WAN, "wan2.2-ti2v-5b-tiled", H3, HYPERFLOW]
     model = original()
     assert model["repo"] == "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
     assert model["revision"] == "b8fff7315c768468a5333511427288870b2e9635"
@@ -431,3 +448,132 @@ def test_a_missing_ltx_environment_points_at_its_setup_script(tmp_path, monkeypa
     runner = Runner(store, recipes={video.TEXT_TO_VIDEO.id: video.TEXT_TO_VIDEO})
     job = runner.run_job(runner.create("text-to-video", {"subject": "fox", "concept": False, "videoModel": LTX})["id"])
     assert job["state"] == "failed" and "setup_ltx.sh" in job["error"]
+
+
+def test_h3_choice_is_pinned_cfg_free_and_snaps_to_its_vae_grid():
+    model = next(m for m in presets()["videoModels"] if m["id"] == H3)
+    assert model["runtime"] == "minimax-h3" and model["revision"] == "12253298adb81e36757eabebb81d2ba1c0cc70cc"
+    params, _ = video._prepare_text_to_video({"subject": "fox", "videoModel": H3, "concept": False}, presets(), None)
+    assert (params["width"], params["height"], params["frames"], params["fps"], params["steps"]) == (
+        1344, 768, 124, 24, 50)
+    # VAE가 17프레임을 5칸으로 묶어 17n+5, 5~15초(124~345프레임)다. 10초는 243프레임.
+    for asked, snapped in ((243, 243), (250, 243), (130, 124), (345, 345)):
+        params, _ = video._prepare_text_to_video({"subject": "fox", "videoModel": H3, "concept": False,
+                                                  "frames": asked}, presets(), None)
+        assert params["frames"] == snapped
+    for bad in ({"frames": 120}, {"frames": 360}):
+        with pytest.raises(PresetError):
+            video._prepare_text_to_video({"subject": "fox", "videoModel": H3, **bad}, presets(), None)
+    # 스텝 수는 품질 설정이라 요청마다 바꿀 수 있지만, CFG와 부정 프롬프트는 받을 자리가 없다.
+    params, _ = video._prepare_text_to_video({"subject": "fox", "videoModel": H3, "steps": 30}, presets(), None)
+    assert params["steps"] == 30
+    for bad in ({"guidance": 3.0}, {"negativePrompt": "blurry"}):
+        with pytest.raises(PresetError, match="CFG 없이"):
+            video._prepare_text_to_video({"subject": "fox", "videoModel": H3, **bad}, presets(), None)
+
+
+def test_config_rejects_impossible_h3_settings(tmp_path):
+    def h3(change):
+        return lambda d: change(next(m for m in d["videoModels"] if m["id"] == H3))
+
+    def lora(change):
+        return lambda d: change(next(m for m in d["videoModels"] if m["id"] == HYPERFLOW))
+
+    for change, message in (
+        (h3(lambda m: m.update(frames=125)), "17의 배수 \\+ 5"),
+        (h3(lambda m: m.update(maxFrames=362)), "15초"),
+        (h3(lambda m: m.update(frameOffset=1, frames=137, maxFrames=341, minFrames=18)), "17n\\+5"),
+        (h3(lambda m: m.update(guidance=5.0)), "guidance 1.0"),
+        (h3(lambda m: m.update(negativePrompt="blurry")), "부정 프롬프트"),
+        (h3(lambda m: m.update(sampler={"kind": "dfr", "stageSteps": [8, 3]})), "sampler"),
+        (h3(lambda m: m.update(sampler={"kind": "hyperflow"})), "stepLora와 함께"),
+        (lora(lambda m: m.pop("sampler")), "stepLora와 함께"),
+        (lora(lambda m: m["stepLora"].update(revision="main")), "40자리"),
+        (lora(lambda m: m.update(steps=50)), "9점"),
+        (h3(lambda m: m.update(revision="main")), "40자리"),
+    ):
+        with pytest.raises(PresetError, match=message):
+            load_presets(write_presets(tmp_path, change))
+
+
+def test_hyperflow_is_h3_with_a_pinned_lora_and_one_schedule():
+    base, model = (next(m for m in presets()["videoModels"] if m["id"] == id) for id in (H3, HYPERFLOW))
+    same = ("repo", "revision", "runtime", "width", "height", "frames", "maxFrames", "fps", "guidance", "encode")
+    assert {key: model[key] for key in same} == {key: base[key] for key in same}
+    assert model["stepLora"]["revision"] == "5bde94d7de3e78dafa2abc43ee2f280a1cb244e8"
+    params, _ = video._prepare_text_to_video({"subject": "fox", "videoModel": HYPERFLOW, "concept": False}, presets(), None)
+    assert params["steps"] == 9 and params["videoModelConfig"]["stepLora"] == model["stepLora"]
+    for bad in ({"steps": 50}, {"steps": 8}, {"guidance": 3.0}, {"negativePrompt": "blurry"}):
+        with pytest.raises(PresetError, match="고정"):
+            video._prepare_text_to_video({"subject": "fox", "videoModel": HYPERFLOW, **bad}, presets(), None)
+
+
+def test_h3_keeps_the_line_breaks_of_a_structured_prompt_and_others_do_not():
+    fields = "integrated_multimodal_description:  [Shot 1] A fox.\n\n\n\noverall_soundscape: Wind.\nnon_diegetic_music: N/A\n"
+    for model, sent in (
+        (H3, "integrated_multimodal_description: [Shot 1] A fox.\n\noverall_soundscape: Wind.\nnon_diegetic_music: N/A"),
+        (WAN, "integrated_multimodal_description: [Shot 1] A fox. overall_soundscape: Wind. non_diegetic_music: N/A"),
+    ):
+        params, _ = video._prepare_text_to_video(
+            {"subject": "fox", "videoModel": model, "videoPrompt": fields}, presets(), None)
+        assert params["videoPrompt"] == sent and params["videoPromptEdited"]
+    long = "a" * 5000
+    params, _ = video._prepare_text_to_video({"subject": "fox", "videoModel": H3, "videoPrompt": long}, presets(), None)
+    assert params["videoPrompt"] == long
+    for model, text in ((WAN, long), (H3, "a" * 8001)):
+        with pytest.raises(PresetError, match="이하"):
+            video._prepare_text_to_video({"subject": "fox", "videoModel": model, "videoPrompt": text}, presets(), None)
+
+
+def test_hyperflow_hands_the_lora_to_the_worker_and_records_it(tmp_path, monkeypatch):
+    script = tmp_path / "fake_h3_worker.py"
+    script.write_text(FAKE_H3_WORKER)
+    monkeypatch.setattr(video, "h3_python", lambda: Path(sys.executable))
+    monkeypatch.setattr(video, "H3_WORKER", script)
+    store = JobStore(tmp_path / "jobs")
+    runner = Runner(store, recipes={video.TEXT_TO_VIDEO.id: video.TEXT_TO_VIDEO})
+    job = runner.run_job(runner.create("text-to-video", {
+        "subject": "fox", "concept": False, "videoModel": HYPERFLOW, "width": 320, "height": 256, "seed": 4})["id"])
+    assert job["state"] == "done", job["error"]
+    sent = json.loads((store.job_dir(job["id"]) / "video/request.json").read_text())
+    lora = next(m for m in presets()["videoModels"] if m["id"] == HYPERFLOW)["stepLora"]
+    assert sent["stepLora"] == lora and sent["steps"] == 9
+    meta = job["assets"][0]["meta"]
+    assert meta["model"] == HYPERFLOW and meta["sampler"] == {"kind": "hyperflow"}
+    assert lora.items() <= meta["stepLora"].items() and meta["steps"] == 9
+
+
+def test_h3_runs_as_three_measured_stages_with_sound(tmp_path, monkeypatch):
+    script = tmp_path / "fake_h3_worker.py"
+    script.write_text(FAKE_H3_WORKER)
+    monkeypatch.setattr(video, "h3_python", lambda: Path(sys.executable))
+    monkeypatch.setattr(video, "H3_WORKER", script)
+    store = JobStore(tmp_path / "jobs")
+    runner = Runner(store, recipes={r.id: r for r in (video.TEXT_TO_VIDEO, video.IMAGE_TO_VIDEO)})
+    request = image_job(store, size=(1200, 800))
+    job = runner.run_job(runner.create("image-to-video", {
+        **request, "motion": "the knight raises a sword", "videoModel": H3,
+        "width": 320, "height": 256, "frames": 124, "steps": 5, "seed": 4,
+    })["id"])
+    assert job["state"] == "done", job["error"]
+    # 문장 인코더(32B)와 영상 모델(33B)이 함께 들어가지 않아 단계마다 새 프로세스다.
+    assert [s["name"] for s in job["stages"]] == ["video-encode", "video", "video-decode"]
+    assert all(s["seconds"] > 0 and s["peakMemoryBytes"] > 0 and s["progress"] == 1.0 for s in job["stages"])
+    sent = json.loads((store.job_dir(job["id"]) / "video/request.json").read_text())
+    assert sent["mode"] == "i2v" and sent["steps"] == 5 and sent["seed"] == 4
+    assert not {"negativePrompt", "guidance", "vaeTiling", "files", "spatialUpscalings"} & set(sent)
+    meta = job["assets"][0]["meta"]
+    assert meta["model"] == H3 and meta["runtime"] == "minimax-h3" and meta["workflow"] == "fl2va"
+    assert meta["pipeline"] == "MiniMaxH3ModularPipeline" and meta["flowShift"] == 12.0
+    assert meta["steps"] == 5 and meta["guidance"] == 1.0 and meta["negativePrompt"] is None
+    assert meta["audio"] == {"sampleRate": 32000, "channels": 2, "seconds": 5.0}
+    files = {item["path"]: item["category"] for item in classify_job_files(store.job_dir(job["id"]), job)}
+    assert files["video/scratch/condition.pt"] == files["video/scratch/audio.wav"] == "intermediate"
+
+
+def test_a_missing_h3_environment_points_at_its_setup_script(tmp_path, monkeypatch):
+    monkeypatch.setattr(video, "h3_python", lambda: tmp_path / "missing/python")
+    store = JobStore(tmp_path / "jobs")
+    runner = Runner(store, recipes={video.TEXT_TO_VIDEO.id: video.TEXT_TO_VIDEO})
+    job = runner.run_job(runner.create("text-to-video", {"subject": "fox", "concept": False, "videoModel": H3})["id"])
+    assert job["state"] == "failed" and "setup_h3.sh" in job["error"]

@@ -14,8 +14,9 @@ STANDIN_SHAPES = ("box", "cylinder", "sphere")
 STANDIN_AXES = ("x", "y", "z")
 CAMERA_PARTS = ("shot", "angle", "move")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
-# diffusers: Wan2.2 TI2V(workers/video_runner.py), ltx-2: Lightricks 공식 코드(workers/ltx_runner.py)
-VIDEO_RUNTIMES = ("diffusers", "ltx-2")
+# diffusers: Wan2.2 TI2V(workers/video_runner.py), ltx-2: Lightricks 공식 코드(workers/ltx_runner.py),
+# minimax-h3: diffusers Modular 파이프라인(workers/h3_runner.py)
+VIDEO_RUNTIMES = ("diffusers", "ltx-2", "minimax-h3")
 LTX_FILE_ROLES = ("transformer", "textEncoder", "videoVae", "audioVae", "spatialUpsampler")
 
 
@@ -56,17 +57,23 @@ def _check_video(data: dict[str, Any]) -> None:
             raise PresetError(f"{model['id']}: revision은 40자리 커밋 해시여야 합니다.")
         width, height, frames = int(model["width"]), int(model["height"]), int(model["frames"])
         size_multiple, frame_multiple = video_multiples(model)
+        offset, least = video_frame_rule(model)
         if width % size_multiple or height % size_multiple or width * height > int(model["maxPixels"]):
             raise PresetError(f"{model['id']}: 기본 크기는 {size_multiple}의 배수이고 maxPixels 이하여야 합니다.")
-        if (frames - 1) % frame_multiple or frames > int(model["maxFrames"]):
-            raise PresetError(f"{model['id']}: 프레임 수는 {frame_multiple}의 배수 + 1이고 maxFrames 이하여야 합니다.")
+        if any((count - offset) % frame_multiple for count in (frames, int(model["maxFrames"]))) \
+                or not least <= frames <= int(model["maxFrames"]):
+            raise PresetError(f"{model['id']}: 프레임 수(기본·maxFrames)는 {frame_multiple}의 배수 + {offset}이고 "
+                              f"{least}~maxFrames여야 합니다.")
         runtime = model.get("runtime", "diffusers")
         if runtime not in VIDEO_RUNTIMES:
             raise PresetError(f"{model['id']}: runtime은 {', '.join(VIDEO_RUNTIMES)} 중 하나여야 합니다.")
         if runtime == "ltx-2":
             _check_ltx(model, size_multiple, frame_multiple)
             continue
-        if (size_multiple, frame_multiple) != (32, 4):
+        if runtime == "minimax-h3":
+            _check_h3(model, size_multiple, frame_multiple)
+            continue
+        if (size_multiple, frame_multiple, offset) != (32, 4, 1):
             raise PresetError(f"{model['id']}: diffusers Wan 모델은 32의 배수 크기·4k+1 프레임만 받습니다.")
         if any(key in model for key in ("sampler", "transformer", "qualities")):
             raise PresetError(f"{model['id']}: diffusers Wan 모델은 원본 일정(sampler·transformer 없음)만, 품질 단계 없이 받습니다.")
@@ -263,6 +270,26 @@ def _check_ltx(model: dict[str, Any], size_multiple: int, frame_multiple: int) -
         raise PresetError(f"{model['id']}: 품질 단계의 spatialUpscalings는 1 또는 2여야 합니다.")
 
 
+def _check_h3(model: dict[str, Any], size_multiple: int, frame_multiple: int) -> None:
+    """MiniMax H3 (diffusers Modular): guidance-distilled, 24 fps, 17n+5 frames of 5–15 s."""
+    if any(key in model for key in ("qualities", "files", "transformer")):
+        raise PresetError(f"{model['id']}: MiniMax H3는 qualities·files·transformer 없이 저장소 스냅샷만 씁니다.")
+    lora = model.get("stepLora")
+    if (model.get("sampler") or None) != ({"kind": "hyperflow"} if lora else None):
+        raise PresetError(f"{model['id']}: MiniMax H3의 sampler는 stepLora와 함께 쓰는 {{'kind': 'hyperflow'}}뿐입니다.")
+    if lora:
+        if set(lora) != {"repo", "revision", "file"} or not COMMIT.match(str(lora["revision"])):
+            raise PresetError(f"{model['id']}: stepLora는 repo·revision(40자리 커밋 해시)·file이어야 합니다.")
+        if int(model["steps"]) != 9:
+            raise PresetError(f"{model['id']}: HyperFlow는 시그마 격자 9점(모델 계산 8번)으로 고정입니다.")
+    if (size_multiple, frame_multiple, *video_frame_rule(model)) != (32, 17, 5, 124):
+        raise PresetError(f"{model['id']}: MiniMax H3는 32의 배수 크기, 17n+5 프레임(124부터)만 받습니다.")
+    if int(model["maxFrames"]) > 345 or int(model["fps"]) != 24:
+        raise PresetError(f"{model['id']}: MiniMax H3는 24fps로 15초(345프레임)까지만 만듭니다.")
+    if float(model["guidance"]) != 1.0 or model.get("negativePrompt") or not 2 <= int(model["steps"]) <= 100:
+        raise PresetError(f"{model['id']}: MiniMax H3는 guidance 1.0(CFG 증류), 부정 프롬프트 없음, steps 2~100이어야 합니다.")
+
+
 def video_quality(model: dict[str, Any], quality_id: str | None = None) -> dict[str, Any] | None:
     """The model's quality step (LTX: preview at the shot size, final at twice it). Wan has none."""
     qualities = model.get("qualities") or []
@@ -280,6 +307,20 @@ def video_quality(model: dict[str, Any], quality_id: str | None = None) -> dict[
 def video_multiples(model: dict[str, Any]) -> tuple[int, int]:
     """Grid a model's size and frame count snap to: Wan is 32 px and 4k+1 frames."""
     return int(model.get("sizeMultiple", 32)), int(model.get("frameMultiple", 4))
+
+
+def video_frame_rule(model: dict[str, Any]) -> tuple[int, int]:
+    """``(offset, minimum)`` of the frame grid ``frameMultiple·n + offset``: Wan·LTX are k·n+1 from one step up,
+    MiniMax H3 is 17n+5 from 124 frames (its VAE groups 17 frames, and it makes 5–15 s)."""
+    offset = int(model.get("frameOffset", 1))
+    return offset, int(model.get("minFrames", video_multiples(model)[1] + offset))
+
+
+def snap_frames(model: dict[str, Any], frames: int) -> int:
+    """Down to the model's frame grid, never below its minimum."""
+    multiple = video_multiples(model)[1]
+    offset, least = video_frame_rule(model)
+    return max(least, frames - (frames - offset) % multiple)
 
 
 def video_models(data: dict[str, Any]) -> list[dict[str, Any]]:

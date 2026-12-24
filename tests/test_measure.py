@@ -197,3 +197,19 @@ def test_stages_also_record_whole_machine_memory_without_changing_the_footprint(
     # The stage's own process tree held the 60MB buffer; swap and the free share describe the machine.
     assert system["peakTreeRssBytes"] >= 60_000_000
     assert 0 <= system["minFreePercent"] <= 100 and system["peakSwapBytes"] >= 0
+    # macOS 열 압력도 같은 표본에서 읽는다(0 정상 ~ 4 절전).
+    assert 0 <= system["peakThermalPressure"] <= measure.THERMAL_MAX_LEVEL
+    assert 0 <= system["heavyThermalSamples"] <= system["thermalSamples"] == system["samples"]
+
+
+def test_thermal_samples_keep_the_peak_and_count_heavy_ones(monkeypatch):
+    from local_assets_engine import measure
+
+    levels = iter([0, 2, 3, 1, None])
+    monkeypatch.setattr(measure, "_thermal_pressure", lambda: next(levels))
+    sampler = measure.SystemSampler()
+    for _ in range(5):
+        sampler.sample()
+    # 읽지 못한 표본(None)은 열 압력 표본 수에서 빠진다.
+    assert (sampler.peaks["peakThermalPressure"], sampler.peaks["thermalSamples"],
+            sampler.peaks["heavyThermalSamples"], sampler.samples) == (3, 4, 2, 5)

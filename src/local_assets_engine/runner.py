@@ -198,9 +198,11 @@ class Stage:
                     seconds=round(time.monotonic() - self._started, 2),
                     peakMemoryBytes=max(peaks) if peaks else None,
                     processes=self.processes,
-                    # 기기 전체 메모리. 단계 footprint와 더하지 않는다.
+                    # 기기 전체 메모리와 열 압력. 메모리는 단계 footprint와 더하지 않는다.
                     system={key: pick(s[key] for s in systems if key in s)
-                            for key, pick in (("peakSwapBytes", max), ("minFreePercent", min), ("peakTreeRssBytes", max))
+                            for key, pick in (("peakSwapBytes", max), ("minFreePercent", min), ("peakTreeRssBytes", max),
+                                              ("peakThermalPressure", max), ("thermalSamples", sum),
+                                              ("heavyThermalSamples", sum))
                             if any(key in s for s in systems)} or None,
                 )
 

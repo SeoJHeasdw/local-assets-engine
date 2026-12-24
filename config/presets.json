@@ -1233,7 +1233,7 @@
     "height": 1088,
     "maxPixels": 2088960,
     "frames": 121,
-    "maxFrames": 121,
+    "maxFrames": 481,
     "fps": 24,
     "steps": 11,
     "guidance": 1.0,
@@ -1301,6 +1301,66 @@
         "crf": 16,
         "preset": "slow",
         "pixelFormat": "yuv420p"
+      }
+    },
+    {
+      "id": "minimax-h3",
+      "label": "MiniMax H3 33B",
+      "hint": "CFG 증류판 50스텝, 소리도 함께 만든다. 1344×768·24fps·5~15초. MiniMax의 제외 지역 승인(2026-12-20)을 받은 개인 작업(DECISIONS 라이선스)",
+      "repo": "MiniMaxAI/MiniMax-H3",
+      "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+      "license": "MiniMax H3 Community License + 제외 지역 승인",
+      "runtime": "minimax-h3",
+      "sizeMultiple": 32,
+      "frameMultiple": 17,
+      "frameOffset": 5,
+      "minFrames": 124,
+      "width": 1344,
+      "height": 768,
+      "maxPixels": 1032192,
+      "frames": 124,
+      "maxFrames": 345,
+      "fps": 24,
+      "steps": 50,
+      "guidance": 1.0,
+      "negativePrompt": "",
+      "encode": {
+        "crf": 16,
+        "preset": "slow"
+      }
+    },
+    {
+      "id": "minimax-h3-hyperflow",
+      "label": "MiniMax H3 33B + HyperFlow",
+      "hint": "H3에 8스텝 증류 LoRA(Video Rebirth)를 얹는다. 시그마 격자 9점(모델 계산 8번) 고정, 나머지는 H3와 같다. 개인 작업용(DECISIONS 라이선스)",
+      "repo": "MiniMaxAI/MiniMax-H3",
+      "revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+      "license": "MiniMax H3 Community License + 제외 지역 승인",
+      "runtime": "minimax-h3",
+      "sampler": {
+        "kind": "hyperflow"
+      },
+      "stepLora": {
+        "repo": "VideoRebirthAI/hyperflow",
+        "revision": "5bde94d7de3e78dafa2abc43ee2f280a1cb244e8",
+        "file": "minimax_h3_hyperflow_8step_v1.0.safetensors"
+      },
+      "sizeMultiple": 32,
+      "frameMultiple": 17,
+      "frameOffset": 5,
+      "minFrames": 124,
+      "width": 1344,
+      "height": 768,
+      "maxPixels": 1032192,
+      "frames": 124,
+      "maxFrames": 345,
+      "fps": 24,
+      "steps": 9,
+      "guidance": 1.0,
+      "negativePrompt": "",
+      "encode": {
+        "crf": 16,
+        "preset": "slow"
       }
     }
   ],

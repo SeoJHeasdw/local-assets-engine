@@ -19,6 +19,7 @@
 | `src/local_assets_engine/workers/gltf_export.py` | 좌표·UV·PBR GLB 계약, 이전 KDTree 원본 복구 |
 | `src/local_assets_engine/workers/video_runner.py` | 영상 환경에서 선택 모델 Wan2.2 TI2V(원본 일정, 타일 복원 옵션)를 diffusers(MPS)로 실행, 파이프라인에 보낸 값 기록 |
 | `src/local_assets_engine/workers/ltx_runner.py` | LTX 환경에서 기본 모델 LTX-2.5를 Lightricks 공식 DFR 파이프라인(MPS)으로 실행(미리보기·최종 2배), 파이프라인에 보낸 값 기록 |
+| `src/local_assets_engine/workers/h3_runner.py` | H3 환경에서 선택 모델 MiniMax H3(영상·소리)를 diffusers Modular 파이프라인(MPS)으로 세 단계에 나눠 실행, 파이프라인에 보낸 값 기록 |
 | `src/local_assets_engine/uploads.py` | 20MB·1,677만 픽셀 이하 로컬 이미지 가져오기, 경로 없는 ID |
 | `tools/asset_edit.py`, `tools/edit_pixels.mjs` | 측정 프로세스에서 표면 편집 적용, 원본 형상 버퍼 보존 |
 | `electron-app/shared/editing.mjs`, `glb.mjs` | 미리보기·최종 저장이 공유하는 레이어 합성(`renderEdit`)·영역 마스크·표면 투영과 GLB 읽기 |
@@ -46,7 +47,8 @@ javis · CLI   ──HTTP───▶        │
   mflux 이미지   tools.remove_bg     workers/trellis_runner     tools.blender_post   gltfpack
   (.venv)        (.venv, torch MPS)  (trellis-mac/.venv 3.11)   (.venv, bpy)
      ├─ workers/video_runner (engines/video/.venv 3.13, diffusers · torch MPS)
-     └─ workers/ltx_runner (engines/ltx-2/.venv 3.13, 공식 LTX-2 코드 · torch MPS)
+     ├─ workers/ltx_runner (engines/ltx-2/.venv 3.13, 공식 LTX-2 코드 · torch MPS)
+     └─ workers/h3_runner (engines/minimax-h3/.venv 3.13, diffusers Modular · torch MPS)
 ```
 
 - 앱은 이미 응답하는 엔진이 있으면 그대로 쓰고, 직접 띄운 엔진만 앱이 끝날 때 끈다.
@@ -104,7 +106,7 @@ javis · CLI   ──HTTP───▶        │
 - 화면의 `../shared/x.mjs` import는 URL에서 `/shared/x.mjs`가 된다. model-viewer는
   `/vendor/model-viewer.min.js`로 제공하며 없으면 3D 미리보기만 빠진다.
 - `workers/`는 TRELLIS·영상 환경에서 실행되므로 `local_assets_engine`을 import하지 않는다. 엔진의 doctor는
-  `video_runner`·`ltx_runner`의 표준 라이브러리 함수(`missing_weight_files`, `missing_files`)만 가져다 쓰고, torch·diffusers·LTX
+  `video_runner`·`ltx_runner`·`h3_runner`의 표준 라이브러리 함수(`missing_weight_files`, `missing_files`)만 가져다 쓰고, torch·diffusers·LTX
   패키지는 함수 안에서만 import한다.
 - `npm run check:architecture`가 경로 단절·계층 역참조·순환·화면 의존성을 검사한다.
 
@@ -119,7 +121,7 @@ javis · CLI   ──HTTP───▶        │
 | `POST /api/uploads` | PNG/JPG/WEBP 바이트를 검증·정규화하고 로컬 이미지 ID 반환 |
 | `GET /uploads/{id}` | 해당 이미지 PNG. ID로만 조회, 경로 입력 불가 |
 | `GET /api/presets` | `config/presets.json` |
-| `GET /api/bench` | 단계·조건별 줄: `{rows: [{stage, label, variant, differs, runs, medianSeconds, maxSeconds, maxPeakMemoryBytes, maxPeakSwapBytes, minFreePercent, systemRuns}]}`. 아래 단계와 측정 참고 |
+| `GET /api/bench` | 단계·조건별 줄: `{rows: [{stage, label, variant, differs, runs, medianSeconds, maxSeconds, maxPeakMemoryBytes, maxPeakSwapBytes, minFreePercent, systemRuns, maxThermalPressure, heavyThermalPercent, thermalRuns}]}`. 아래 단계와 측정 참고 |
 | `GET /api/estimates` | 진행·대기 작업별 표본 수·처리 중앙값·남은 시간·대기 시간·완료 예상(초), 추정 불가는 null |
 | `GET /api/jobs?limit=100` | 최근 작업 |
 | `POST /api/jobs` | `{recipe, params}`를 검증해 대기열에 넣는다. 입력 오류는 400 |
@@ -168,7 +170,7 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `text-to-video` | `subject`(필수), `motion`, `camera`, `style`, `preset`(`kind: "video"` 프리셋), `imageModel`, `seed`, `concept`, `videoPrompt`, `negativePrompt`, 영상 입력 | `video-cinematic`, 컨셉 이미지 1장, `concept: true` |
 | `image-to-video` | `uploadId`, `imagePath`(절대 경로), `source: {jobId, assetId}`(이미지) 중 하나, `subject`(없으면 원본의 설명·파일 이름), `motion`, `camera`, `style`, `seed`, `videoPrompt`, `negativePrompt`, 영상 입력 | 원본이 세로면 세로 크기 |
 | `selftest` | `steps` 1~10, `stepSeconds` 0~30, `failAt`(1부터 세는 단계 번호, `steps` 이하) | 2단계, 단계당 0.5초, 실패 없음 |
-| 영상 입력 | `videoModel`(등록된 id), `videoQuality`(모델의 `qualities` id, LTX만: `previz`·`final`), `width`·`height` 256~2048은 장면 크기(모델의 `sizeMultiple` — Wan 32, LTX 64 — 의 배수로 내림, 곱이 `maxPixels` 이하), `frames` `frameMultiple`+1~`maxFrames`(Wan 4k+1, LTX 8k+1로 내림), `steps` 1~100, `guidance` 1~20. 증류 모델(LTX DFR)은 `steps`·`guidance`가 모델 값과 같아야 하고 `negativePrompt`를 받지 않는다(다르면 400). Wan에 `videoQuality`를 주면 400. `camera`는 `{shot, angle, move}`에 `video.camera`의 id | 모델 설정: 기본 LTX 1920×1088(세로 1088×1920)·`previz`·8 + 3스텝·1.0·없음, Wan 1280×704·50스텝·5.0·공식 부정 프롬프트. 121프레임, 24fps |
+| 영상 입력 | `videoModel`(등록된 id), `videoQuality`(모델의 `qualities` id, LTX만: `previz`·`final`), `width`·`height` 256~2048은 장면 크기(모델의 `sizeMultiple` — Wan·H3 32, LTX 64 — 의 배수로 내림, 곱이 `maxPixels` 이하), `frames`는 모델의 프레임 격자 `frameMultiple`·n + `frameOffset`(기본 1)으로 내린다: Wan 4k+1, LTX 8k+1, H3 17n+5. 범위는 `minFrames`(기본 `frameMultiple`+`frameOffset`, H3 124)~`maxFrames`(Wan 121, LTX 481, H3 345). `steps` 1~100, `guidance` 1~20. LTX DFR은 `steps`·`guidance`가 모델 값과 같아야 하고 `negativePrompt`를 받지 않는다(다르면 400). H3(CFG 증류)는 `guidance` 1.0만, `negativePrompt` 없이, `steps` 2 이상을 받는다(HyperFlow는 9만). Wan에 `videoQuality`를 주면 400. `camera`는 `{shot, angle, move}`에 `video.camera`의 id | 모델 설정: 기본 LTX 1920×1088(세로 1088×1920)·`previz`·8 + 3스텝·1.0·없음·121프레임, Wan 1280×704·50스텝·5.0·공식 부정 프롬프트·121프레임, H3 1344×768·50스텝·1.0·없음·124프레임. 모두 24fps |
 
 후보 시드는 시작 시드부터 1씩 늘린다. 시드를 비우면 엔진이 무작위로 정하고 기록한다.
 
@@ -333,6 +335,9 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `video` | `engines/video/.venv/bin/python workers/video_runner.py --request video/request.json --phase denoise` | `@@progress` JSON 줄만(가중치 확인·문장 해석·적재·잡음 제거 스텝). 모델 적재의 tqdm 막대는 무시 |
 | `video-decode` | 같은 worker `--phase decode` | `@@progress` JSON 줄(VAE 적재·복원·저장) |
 | `video` (LTX) | `engines/ltx-2/.venv/bin/python workers/ltx_runner.py --request video/request.json` | `@@progress` JSON 줄(가중치 확인·문장 해석과 적재·1단계·2단계 스텝·복원 묶음). 한 단계로 끝난다 |
+| `video-encode` (H3) | `engines/minimax-h3/.venv/bin/python workers/h3_runner.py --request video/request.json --phase encode` | `@@progress` JSON 줄(가중치 확인·문장 해석·첫 프레임 VAE) |
+| `video` (H3) | 같은 worker `--phase denoise` | `@@progress` JSON 줄(적재·잡음 제거 스텝) |
+| `video-decode` (H3) | 같은 worker `--phase decode` | `@@progress` JSON 줄(VAE 적재·영상과 소리 복원·저장) |
 
 - 이미지·3D·영상 생성은 GPU 혼잡 신호(`kIOGPUCommandBufferCallbackErrorTimeout`,
   `Command buffer execution failed`, `Insufficient Memory`)로 끊기면 10초 뒤 한 번 다시
@@ -345,14 +350,19 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
   (`kern.memorystatus_level`, macOS `memory_pressure`의 free percentage), 단계 프로세스 그룹의 RSS 합 최대를
   프로세스·단계 기록의 `system`에 남긴다. 단계 footprint와 겹치는 값이므로 더하지 않고, 36GB 안에서 버텼는지는
   이 값으로 본다. 표본 스레드를 띄우지 못해도 단계는 그대로 돈다.
+- 같은 표본에서 macOS 열 압력(`com.apple.system.thermalpressurelevel`, 0 정상·1 보통·2 높음·3 위험·4 절전)도 읽어
+  `system`에 최고 단계(`peakThermalPressure`), 읽은 표본 수(`thermalSamples`), 높음 이상이던 표본 수
+  (`heavyThermalSamples`)를 남긴다. 단계 기록은 시도들의 최고값과 표본 수 합이다. 높음부터 macOS가 칩 성능을 낮출 수
+  있으므로, 이 비율이 큰 기록의 시간은 장비의 온전한 속도가 아니다.
 - 실행된 모든 성공·실패·취소 시도에 초·최대 footprint·RSS·상태·종료 코드를 남긴다. 측정이 없으면
   `measurementUnavailableReason`을 기록하며 time이 없을 때 미계측 실행은 하지 않는다. 로그 콜백 실패는
   제어 스레드로 전달하고 출력 파이프를 계속 비운 뒤 단계를 정리한다.
 - 측정 집계는 영상 모델·리비전·크기·프레임·스텝·CFG와 3D 면 수·텍스처·크기 조건을 나눈다.
   과거 수집기는 다운로드 진행 줄을 숨겼으므로 필드 없는 이전 기록은 예상 시간 표본에서 제외한다.
 - 집계 줄(`bench`)은 단계 footprint 최대와 따로 단계 `system`의 스왑 최대(`maxPeakSwapBytes`)·남은 비율 최저
-  (`minFreePercent`)와 그 표본이 있는 실행 수(`systemRuns`)를 낸다. 표본은 2026-10-16 이후 기록에만 있어 일부 실행의
-  값일 수 있고, 표·화면은 그때 `*`를 붙인다. 줄은 레시피와 실행 조건 스냅샷(모델 설정·리비전 포함)까지 나누므로 같은
+  (`minFreePercent`)와 그 표본이 있는 실행 수(`systemRuns`)를 낸다. 열 압력은 최고 단계(`maxThermalPressure`), 모든
+  실행의 열 압력 표본 중 높음 이상의 비율(`heavyThermalPercent`), 그 표본이 있는 실행 수(`thermalRuns`)로 낸다. 메모리
+  표본은 2026-10-16, 열 압력은 2026-12-20 이후 기록에만 있어 일부 실행의 값일 수 있고, 표·화면은 그때 `*`를 붙인다. 줄은 레시피와 실행 조건 스냅샷(모델 설정·리비전 포함)까지 나누므로 같은
   단계·라벨이 여러 줄이면 `differs`에 줄마다 다른 값을 짧게 적는다(레시피 먼저, 설정은 `키.하위키 값`, 없는 값은
   `없음`, 커밋 해시는 8자리, 객체·목록은 짧은 해시, 셋까지). 라벨이 하나뿐인 줄은 `null`이다.
 
@@ -667,7 +677,7 @@ Unity 기본 가져오기에서 +Z가 앞이다(눈 위치로 확인). 원점은
    모드로 만든다(같은 시드 비교용).
 2. 첫 프레임이 구도를 정하므로 카메라의 샷 크기·앵글은 컨셉 이미지 프롬프트에도 넣고, 움직임은 영상 프롬프트에만 넣는다.
    영상 프롬프트는 `주제. 움직임. 카메라 문장. 스타일.` 순서로 조립해 `params.videoPrompt`에 두고 조각을
-   `videoPromptParts`에 남긴다. 요청에 `videoPrompt`가 있으면 조립하지 않고 공백만 정리해 그대로 보낸다(`videoPromptEdited`).
+   `videoPromptParts`에 남긴다. 요청에 `videoPrompt`가 있으면 조립하지 않고 공백만 정리해 그대로 보낸다(`videoPromptEdited`). H3는 공식 형식의 세 칸을 나누는 줄바꿈을 지킨다.
 3. 레시피가 `video/request.json`을 쓰고 같은 worker를 두 측정 단계로 실행한다. `video`(`--phase denoise`)가 잡음을
    제거해 `video/scratch/latents.pt`와 `scratch/denoise.json`(보낸 값·시간)을 남기고, `video-decode`(`--phase decode`)가
    새 프로세스에서 VAE만 올려 복원한다. 한 프로세스에서 DiT를 내려도 MPS 메모리 약 8.5GiB가 남아 복원이 쓰지 못했기
@@ -695,6 +705,22 @@ Unity 기본 가져오기에서 +Z가 앞이다(눈 위치로 확인). 원점은
    DECISIONS). 최종 단계의 공식 코드 결함 두 가지(MPS 프레임의 Lanczos 확대, 시간 2배 없는 마무리의 시간 창 경계)는
    worker가 공식 함수를 감싸 우회한다(DECISIONS). 이미지→영상은 0번 프레임 latent를 입력 이미지로 바꾼다(세기 1.0). worker는 끝날 때 인터프리터 정리를
    건너뛰고 종료 코드만 남긴다(OpenImageIO 바인딩의 누수 경고가 실패 이유를 덮지 않게).
+   **MiniMax H3(`runtime: "minimax-h3"`)** 는 diffusers 0.43.0 `MiniMaxH3Blocks`의 워크플로(프롬프트만 `t2va`, 첫 프레임이
+   있으면 `fl2va`)를 블록 이름으로 세 조각에 나눠 세 측정 단계로 돈다. 32B 문장 인코더와 33B 영상 모델이 함께 들어가지
+   않기 때문이다. `video-encode`(`--phase encode`)는 Qwen3-VL로 문장을 바꾸고(첫 프레임이 있으면 그 그림과 크기 조정 블록까지)
+   인코더를 내린 뒤 첫 프레임을 VAE로 인코딩해 `scratch/condition.pt`·`scratch/encode.json`을 남긴다. `video`(`--phase denoise`)는
+   트랜스포머와 두 스케줄러(영상·소리)만 올려 잡음을 제거하고 `scratch/latents.pt`·`scratch/denoise.json`을 남긴다.
+   `video-decode`(`--phase decode`)는 VAE·소리 VAE로 복원하고 소리를 `scratch/audio.wav`(16비트 PCM)를 거쳐 MP4의 AAC
+   256kbps로 넣는다. 모든 중간 파일은 `intermediate`다. 시드는 CPU 생성기로 잡음 제거 블록에만 들어가고(첫 프레임 인코딩은
+   파이프라인 고정 생성기), 단계를 나눠도 한 번에 돈 것과 같은 입력이다. `steps`는 0을 포함한 시그마 격자 점 수라 모델 계산은
+   `steps`−1번이고, 스텝 시간은 루프의 마지막 블록(스케줄러 갱신)에서 MPS를 동기화해 잰다. 블록마다의 AdaLN 투영(13B)은
+   CPU에 둔 채 나머지만 MPS에 올리고, 타임스텝 블록이 스텝별 시간 값을 정한 직후 블록마다 투영을 올려 스텝별 출력을 남긴 뒤
+   버린다(출력 동일, `result.json`의 `adalnTables`, 근거는 DECISIONS). 고정 스냅샷의 t2va·fl2va 부분
+   (`text_encoder`·`transformer`·`vae`·`audio_vae`, 설정 파일)이 완전한지 먼저 확인한다. `transformer_ref/`(ref2va)와 원래 형식
+   폴더는 받지 않는다. 요청 이미지는 엔진이 장면 크기로 맞춘 그림이어야 한다(다르면 멈춘다).
+   모델 설정에 `stepLora`(저장소·커밋·파일)와 `sampler: {"kind": "hyperflow"}`가 있으면 잡음 제거 단계에서 HyperFlow LoRA를
+   트랜스포머에 얹고 타임스텝·디노이저 블록 두 개만 그 패키지 것으로 바꾼다. 시그마 격자는 가중치 파일에서 읽고 `steps`는 9로
+   고정이다(다르면 400). 파일의 판·혼합 값·격자·기준 커밋은 `meta.stepLora`에 남는다.
 5. worker가 `video/video.mp4`(H.264, CRF·프리셋은 모델 설정의 `encode`), `first.png`·`middle.png`·`last.png`,
    `result.json`(보낸 값 `sent`, 단계별 초, 스텝별 초, MPS 드라이버 최대 할당, 단계 경계의 MPS 할당 `mpsMemory`, 버전)을 쓴다.
    복원 뒤 값 범위 변환(x·0.5 + 0.5, 자르기)은 CPU에서 한다(같은 값). 인코더를 닫은 뒤 MP4를
@@ -704,10 +730,10 @@ Unity 기본 가져오기에서 +Z가 앞이다(눈 위치로 확인). 원점은
 | 영상 `meta` 필드 | 값 |
 | --- | --- |
 | `model`, `repo`, `revision`, `mode` | 모델 id, 저장소·커밋, `i2v`·`t2v` |
-| `pipeline`, `scheduler`, `flowShift` | worker가 실제로 쓴 파이프라인·스케줄러와 flow shift |
+| `pipeline`, `scheduler`, `flowShift` | worker가 실제로 쓴 파이프라인·스케줄러와 flow shift(H3는 영상 쪽. 소리 쪽은 `result.json`의 `model.audioFlowShift`) |
 | `sampler`, `vaeTiling` | LTX의 `{kind: "dfr", stageSteps}`, Wan 타일 복원 설정. 없으면 `null` |
 | `videoQuality`, `spatialUpscalings`, `sceneWidth`, `sceneHeight` | 고른 품질 단계(Wan은 `null`), 1·2, 첫 프레임·1·2단계의 장면 크기. `width`·`height`는 결과 크기다 |
-| `runtime`, `detailingLora`, `audio` | `diffusers`·`ltx-2`, LTX 디테일 LoRA의 저장소·커밋·파일, LTX가 함께 만든 소리의 표본율·길이. Wan이면 `null` |
+| `runtime`, `workflow`, `detailingLora`, `stepLora`, `audio` | `diffusers`·`ltx-2`·`minimax-h3`, H3의 `t2va`·`fl2va`, LTX 디테일 LoRA의 저장소·커밋·파일, H3 HyperFlow LoRA의 저장소·커밋·파일과 격자, 모델이 함께 만든 소리(LTX·H3)의 표본율·길이(H3는 채널 수도). 해당 없으면 `null` |
 | `prompt`, `negativePrompt` | 파이프라인이 받은 문장(worker 반환값). 다음 요청의 `videoPrompt`로 고쳐 보낸다 |
 | `promptEdited`, `promptParts`, `camera` | 사람이 고친 문장인지, 조립 조각(주제·움직임·카메라 문장·스타일), 고른 카메라 id |
 | `width`, `height`, `frames`, `fps`, `seconds`, `steps`, `guidance`, `seed` | 보낸 생성 조건 |

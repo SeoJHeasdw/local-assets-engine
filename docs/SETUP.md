@@ -17,6 +17,8 @@
 | 기본 3D Pixal3D 코드·NAF·가중치(약 24GB), 선택 화각 추정 MoGe-1(코드 사본·가중치 약 1.2GB) | 설치됨 (2026-12-12). TRELLIS.2 엔진 다음에 `scripts/setup_pixal3d.sh` |
 | 기본 2D FLUX 3 Image Klein 게이트 동의와 가중치(약 40GB) | 완료 (2026-12-12). 아래 4단계 |
 | 선택 영상 Wan2.2 TI2V 5B 환경 `engines/video`와 가중치(34.2GB) | 없음. 아래 6단계 |
+| MiniMax 제외 지역 사용 승인(개인) | 완료 (2026-12-20). 아래 7단계 |
+| 선택 영상 MiniMax H3 환경 `engines/minimax-h3`와 가중치(약 144GB) | 완료 (2026-12-20, 환경·고정 커밋 가중치). 아래 7단계 |
 | 건축·지형·바위·나무 CC0 재질과 스캔(565MB) | 받음 (2026-12-12). `.venv/bin/python -m local_assets_engine.materials fetch` |
 | gltfpack | 없음. `npm i -g gltfpack` |
 | Xcode 27.2와 Metal Toolchain | 설치됨 (2026-12-12). 2단계 |
@@ -204,3 +206,42 @@ LTX를 쓸 수 없는 작업(회사 소속 작업 등)에만 쓴다. 라이선�
    ```
 3. `npm run doctor`의 "Wan2.2 TI2V 5B 실행 환경 (diffusers, 선택)"과 "가중치 (@b8fff731, 선택)"가 ✓이면 된다.
    요청에 `"videoModel": "wan2.2-ti2v-5b-tiled"`(복원만 타일)나 `"wan2.2-ti2v-5b"`를 넣어 고른다.
+
+## 7. 선택 영상 모델 (MiniMax H3)
+
+33B 영상 모델이 소리까지 함께 만든다. 공개 가중치는 짧은 변 768(1344×768), 24fps, 5~15초다. 라이선스는 한국을 제외
+지역으로 두어 MiniMax의 서면 승인이 있어야 쓸 수 있다. 개인으로 승인받았다(2026-12-20, 조건은 [DECISIONS](DECISIONS.md)의
+"MiniMax H3" 절). 신청 때 동의한 확약(라이선스 준수, 안전장치, 하위 이용자 구속, 기밀 유지, 면책)을 지키는 동안만
+유효하다. 회사 소속 작업에는 쓰지 않는다.
+문장 인코더(Qwen3-VL 32B)와 영상 모델을 단계마다 따로 올려 통합 메모리 96GB에서 돈다. 로그인·게이트 동의는 필요 없다.
+
+1. 실행 환경을 만든다. `engines/minimax-h3/.venv`(Python 3.13)에 torch 2.14, diffusers 0.43.0, transformers 5.27.1,
+   accelerate, peft, imageio-ffmpeg와 HyperFlow 로더를 버전 고정으로 설치한다(torch는 uv 캐시, 나머지는 수백 MB 안쪽).
+
+   ```bash
+   scripts/setup_h3.sh
+   ```
+
+2. 가중치를 받는다(합계 약 144GB: 문장 인코더 66.7GB, 트랜스포머 66.3GB, VAE 10.4GB, 소리 VAE 0.6GB). t2va·fl2va가
+   쓰는 루트 폴더만 받고 `transformer_ref/`(ref2va)와 원래 형식 폴더(`FL2VA/`·`Ref2VA/`)는 받지 않는다. 끊기면 같은
+   명령을 다시 실행한다.
+
+   ```bash
+   for i in $(seq 1 40); do HF_HUB_DISABLE_XET=1 .venv/bin/hf download MiniMaxAI/MiniMax-H3 \
+     --revision 12253298adb81e36757eabebb81d2ba1c0cc70cc \
+     --include "transformer/*" --include "text_encoder/*" --include "vae/*" --include "audio_vae/*" \
+     --include "scheduler/*" --include "audio_scheduler/*" --include "tokenizer/*" --include "processor/*" \
+     --include "model_index.json" --include "modular_model_index.json" --include "LICENSE" && break; sleep 15; done
+   ```
+
+3. `npm run doctor`의 "MiniMax H3 33B 실행 환경 (diffusers Modular, 선택)"과 "가중치 (@12253298, 선택)"가 ✓이면 된다.
+   요청에 `"videoModel": "minimax-h3"`를 넣어 고른다. `frames`는 17n+5(5초 124, 10초 243, 15초 345)로 내린다.
+   `guidance`·`negativePrompt`는 비워 둔다(CFG 증류).
+4. 8스텝 선택지(HyperFlow LoRA, 2.8GB)를 쓰려면 아래로 받고 요청에 `"videoModel": "minimax-h3-hyperflow"`를 넣는다. 스텝 수는
+   고정이다. H3와 같은 라이선스라 위 조건을 함께 지킨다.
+
+   ```bash
+   HF_HUB_DISABLE_XET=1 .venv/bin/hf download VideoRebirthAI/hyperflow \
+     --revision 5bde94d7de3e78dafa2abc43ee2f280a1cb244e8 \
+     minimax_h3_hyperflow_8step_v1.0.safetensors hyperflow.json LICENSE NOTICE
+   ```

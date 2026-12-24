@@ -217,15 +217,18 @@ def bench_table(rows: list[dict[str, Any]]) -> str:
     def gigabytes(value: int | None) -> str:
         return "-" if value is None else f"{value / 2**30:.2f}"
 
-    def sampled(text: str, row: dict[str, Any]) -> str:
-        # 기기 메모리 표본은 2026-10-16 이후 기록에만 있다. 일부 실행만 있으면 표시한다.
-        return text if text == "-" or row["systemRuns"] >= row["runs"] else f"{text}*"
+    def sampled(text: str, row: dict[str, Any], key: str = "systemRuns") -> str:
+        # 기기 메모리 표본은 2026-10-16, 열 압력은 2026-12-20 이후 기록에만 있다. 일부 실행만 있으면 표시한다.
+        return text if text == "-" or row.get(key, 0) >= row["runs"] else f"{text}*"
 
-    header = ("단계", "조건", "횟수", "중앙값(s)", "최대(s)", "최대 메모리(GB)", "스왑 최대(GB)", "여유 최저(%)", "구분")
+    header = ("단계", "조건", "횟수", "중앙값(s)", "최대(s)", "최대 메모리(GB)", "스왑 최대(GB)", "여유 최저(%)",
+              "열 높음(%)", "구분")
     table = [header] + [(
         row["stage"], row["variant"] or "-", str(row["runs"]), f"{row['medianSeconds']:.1f}", f"{row['maxSeconds']:.1f}",
         gigabytes(row["maxPeakMemoryBytes"]), sampled(gigabytes(row["maxPeakSwapBytes"]), row),
-        sampled("-" if row["minFreePercent"] is None else str(row["minFreePercent"]), row), row["differs"] or "",
+        sampled("-" if row["minFreePercent"] is None else str(row["minFreePercent"]), row),
+        sampled("-" if row.get("heavyThermalPercent") is None else str(row["heavyThermalPercent"]), row, "thermalRuns"),
+        row["differs"] or "",
     ) for row in rows]
     widths = [max(_width(line[index]) for line in table) for index in range(len(header))]
     left = {0, 1, len(header) - 1}
@@ -236,6 +239,8 @@ def bench_table(rows: list[dict[str, Any]]) -> str:
         lines.append("  ".join(cells).rstrip())
     if any(row["systemRuns"] < row["runs"] and row["maxPeakSwapBytes"] is not None for row in rows):
         lines.append("* 기기 메모리(스왑·여유)는 표본이 있는 실행만의 값이다. 2026-10-16 이전 기록에는 없다.")
+    if any(row.get("thermalRuns", 0) < row["runs"] and row.get("heavyThermalPercent") is not None for row in rows):
+        lines.append("* 열 높음은 macOS 열 압력이 높음(Heavy) 이상이던 표본 비율이며, 2026-12-20 이전 기록에는 없다.")
     return "\n".join(lines)
 
 

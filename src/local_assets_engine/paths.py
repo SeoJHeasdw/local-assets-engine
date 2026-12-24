@@ -14,6 +14,7 @@ ENGINES_DIR = ROOT / "engines"
 TRELLIS_DIR = ENGINES_DIR / "trellis-mac"
 VIDEO_DIR = ENGINES_DIR / "video"
 LTX_DIR = ENGINES_DIR / "ltx-2"
+H3_DIR = ENGINES_DIR / "minimax-h3"
 PIXAL3D_DIR = ENGINES_DIR / "pixal3d"
 NAF_DIR = ENGINES_DIR / "naf"
 MOGE_DIR = ENGINES_DIR / "moge"
@@ -67,6 +68,11 @@ def video_python() -> Path:
 def ltx_python() -> Path:
     """Lightricks' official LTX-2 code and its environment (scripts/setup_ltx.sh)."""
     return LTX_DIR / ".venv" / "bin" / "python"
+
+
+def h3_python() -> Path:
+    """MiniMax H3's diffusers environment (scripts/setup_h3.sh)."""
+    return H3_DIR / ".venv" / "bin" / "python"
 
 
 def find_tool(name: str) -> Path | None:

@@ -70,6 +70,19 @@ def test_rows_carry_the_machine_wide_memory_that_decides_whether_36gb_held(tmp_p
     assert (row["runs"], row["systemRuns"], row["differs"]) == (3, 2, None)
 
 
+def test_rows_say_how_much_of_the_measured_time_ran_under_heavy_thermal_pressure(tmp_path):
+    store = JobStore(tmp_path)
+    for seconds, system in [(5900.0, {"peakThermalPressure": 2, "thermalSamples": 90, "heavyThermalSamples": 72}),
+                            (4800.0, {"peakThermalPressure": 1, "thermalSamples": 30, "heavyThermalSamples": 0}),
+                            (5100.0, {"peakSwapBytes": 0, "minFreePercent": 20})]:
+        job = store.create("text-to-video", {"videoModel": "minimax-h3"}, "t")
+        record = {**stage("video", seconds), "system": system}
+        store.update(job["id"], lambda j, r=record: j.update(state="done", stages=[r]))
+    [row] = bench_rows(store)
+    # 표본 120개 중 72개가 높음 이상: 이 줄의 시간 일부는 감속된 칩의 시간이다. 표본 없는 실행은 비율에서 빠진다.
+    assert (row["maxThermalPressure"], row["heavyThermalPercent"], row["thermalRuns"], row["runs"]) == (2, 60, 2, 3)
+
+
 def test_rows_with_the_same_label_say_what_sets_them_apart(tmp_path):
     store = JobStore(tmp_path)
     config = {"id": "flux2-klein-4b", "repo": "black-forest-labs/FLUX.2-klein-4B", "quantize": 8}
@@ -103,10 +116,11 @@ def test_the_cli_table_keeps_columns_aligned_with_korean_text():
             {"stage": "previz", "variant": "eevee · 960x540 · 샷 6", "differs": None, "runs": 1,
              "medianSeconds": 20.3, "maxSeconds": 20.3, "maxPeakMemoryBytes": None,
              "maxPeakSwapBytes": None, "minFreePercent": None, "systemRuns": 0}]
+    rows[0].update(maxThermalPressure=2, heavyThermalPercent=60, thermalRuns=1)
     lines = bench_table(rows).splitlines()
-    assert "스왑 최대(GB)" in lines[0] and "여유 최저(%)" in lines[0]
-    assert "18.00*" in lines[1] and " 9*" in lines[1] and lines[1].endswith("image-to-3d")
-    assert lines[-1].startswith("* ")
+    assert "스왑 최대(GB)" in lines[0] and "여유 최저(%)" in lines[0] and "열 높음(%)" in lines[0]
+    assert "18.00*" in lines[1] and " 9*" in lines[1] and " 60*" in lines[1] and lines[1].endswith("image-to-3d")
+    assert lines[-2].startswith("* 기기 메모리") and lines[-1].startswith("* 열 높음")
     # 오른쪽 정렬한 숫자 열(최대 메모리)의 끝이 줄마다 같은 화면 칸에 온다.
     def end(line, cell):
         return _width(line[:line.index(cell) + len(cell)])

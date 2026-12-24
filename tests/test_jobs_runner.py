@@ -7,6 +7,7 @@ import pytest
 from local_assets_engine.jobs import JobNotFound, JobStore
 from local_assets_engine.presets import PresetError
 from local_assets_engine.recipes.base import Recipe
+from local_assets_engine import measure
 from local_assets_engine import runner as runner_module
 from local_assets_engine.runner import Runner, UnitTracker
 
@@ -117,6 +118,24 @@ def test_a_busy_gpu_failure_is_retried_once(tmp_path, monkeypatch):
     assert finished["state"] == "done"
     # 실패한 시도의 측정도 남는다: 프로세스 두 번.
     assert len(finished["stages"][0]["processes"]) == 2
+
+
+def test_a_stage_adds_up_the_thermal_samples_of_every_attempt(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner_module, "RETRY_PAUSE_S", 0.0)
+    monkeypatch.setattr(measure, "_thermal_pressure", lambda: 2)
+    script = flaky_script(tmp_path, "Command buffer execution failed")
+
+    def run(ctx):
+        with ctx.stage("work", "작업") as stage:
+            stage.run([sys.executable, str(script)], retries=1)
+
+    _store, runner = make_runner(tmp_path, run)
+    stage = runner.run_job(runner.create("fake", {})["id"])["stages"][0]
+    attempts = [process["system"] for process in stage["processes"]]
+    assert len(attempts) == 2
+    system = stage["system"]
+    assert system["thermalSamples"] == sum(attempt["thermalSamples"] for attempt in attempts) >= 2
+    assert system["heavyThermalSamples"] == system["thermalSamples"] and system["peakThermalPressure"] == 2
 
 
 def test_other_failures_are_not_retried(tmp_path, monkeypatch):

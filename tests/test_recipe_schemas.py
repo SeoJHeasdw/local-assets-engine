@@ -36,14 +36,20 @@ CONTEXT = {
     # 범위는 가장 넓게 받는 Wan 원본 모델에서 본다.
     **{(recipe, (key,)): [(("videoModel",), "wan2.2-ti2v-5b")]
        for recipe in ("text-to-video", "image-to-video") for key in ("steps", "guidance", "negativePrompt", "frames")},
+    # 8,000자까지 받는 것은 공식 형식이 긴 H3뿐이다. 다른 모델은 2,000자에서 거절한다.
+    **{(recipe, ("videoPrompt",)): [(("videoModel",), "minimax-h3")] for recipe in ("text-to-video", "image-to-video")},
     ("selftest", ("failAt",)): [(("steps",), 10)],
     ("edit-asset", ("plan", "frame", "crop", "x")): [(("plan", "frame", "crop", "w"), 0.01)],
     ("edit-asset", ("plan", "frame", "crop", "y")): [(("plan", "frame", "crop", "h"), 0.01)],
 }
 # 값마다 맞는 맥락이 다른 선택지. pipelineType은 3D 모델마다 고를 수 있는 해상도가 다르다(기본 Pixal3D 밖의 값은 TRELLIS.2).
+# 프레임 상한은 영상 모델마다 다르다(Wan 121, LTX 20초). 가장 긴 상한은 그 상한을 가진 모델에서 본다.
+LONGEST_VIDEO = max([load_presets()["videoModel"], *load_presets()["videoModels"]], key=lambda m: m["maxFrames"])
 VALUE_CONTEXT = {
-    (recipe, ("pipelineType",)): {kind: [(("meshModel",), "trellis2")] for kind in ("512", "1024")}
-    for recipe in ("image-to-3d", "text-to-3d")
+    **{(recipe, ("pipelineType",)): {kind: [(("meshModel",), "trellis2")] for kind in ("512", "1024")}
+       for recipe in ("image-to-3d", "text-to-3d")},
+    **{(recipe, ("frames",)): {LONGEST_VIDEO["maxFrames"]: [(("videoModel",), LONGEST_VIDEO["id"])]}
+       for recipe in ("text-to-video", "image-to-video")},
 }
 # 레이어 종류를 바꾸면 그 종류의 필수 값이 따라 바뀐다. 모르는 종류를 거절하는지만 본다.
 DISCRIMINATORS = {("edit-asset", ("plan", "layers", ITEM, "type"))}

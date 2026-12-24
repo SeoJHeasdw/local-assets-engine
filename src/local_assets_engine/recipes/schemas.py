@@ -136,7 +136,7 @@ def _video_inputs(presets: dict[str, Any]) -> Schema:
     if not models:
         return {}
     default = models[0]
-    size = f"모델의 sizeMultiple(Wan 32, LTX 64)의 배수로 내린다. 가로×세로는 모델의 maxPixels({default['maxPixels']:,}) 이하"
+    size = f"모델의 sizeMultiple(Wan·H3 32, LTX 64)의 배수로 내린다. 가로×세로는 모델의 maxPixels({default['maxPixels']:,}) 이하"
     return {
         "videoModel": _choice([model["id"] for model in models], default["id"]),
         "videoQuality": _choice(
@@ -146,10 +146,11 @@ def _video_inputs(presets: dict[str, Any]) -> Schema:
         "width": _integer(256, 2048, description=f"장면 크기. 비우면 {default['width']}(세로 원본은 {default['height']}). {size}"),
         "height": _integer(256, 2048, description=f"장면 크기. 비우면 {default['height']}(세로 원본은 {default['width']}). {size}"),
         "frames": _integer(5, max(model["maxFrames"] for model in models), default["frames"],
-                           "모델의 frameMultiple(Wan 4, LTX 8)의 배수+1로 내린다. 고른 모델의 maxFrames 이하"),
-        "steps": _integer(1, 100, default["steps"], "증류 모델(LTX DFR)은 모델 값만 받는다"),
-        "guidance": _number(1.0, 20.0, default["guidance"], "증류 모델(LTX DFR)은 1.0(CFG 없음)만 받는다"),
-        "negativePrompt": _text(video.MAX_TEXT, "비우면 모델의 공식 부정 프롬프트. 증류 모델(LTX DFR)은 받지 않는다"),
+                           "모델의 프레임 격자로 내린다: Wan 4k+1, LTX 8k+1, H3 17n+5(124부터, 5~15초). "
+                           "고른 모델의 maxFrames 이하"),
+        "steps": _integer(1, 100, default["steps"], "LTX DFR·H3 HyperFlow는 모델 값만 받는다. H3는 2 이상"),
+        "guidance": _number(1.0, 20.0, default["guidance"], "LTX DFR·H3(CFG 증류)는 1.0(CFG 없음)만 받는다"),
+        "negativePrompt": _text(video.MAX_TEXT, "비우면 모델의 공식 부정 프롬프트. LTX DFR·H3는 받지 않는다"),
     }
 
 
@@ -157,7 +158,9 @@ def _video_prompt(presets: dict[str, Any]) -> Schema:
     return {
         "motion": _text(video.MAX_TEXT, "무엇이 어떻게 움직이는지"),
         "camera": _camera(presets),
-        "videoPrompt": _text(video.MAX_TEXT, "있으면 조립하지 않고 이 문장을 그대로 보낸다"),
+        "videoPrompt": _text(video.MAX_H3_PROMPT, "있으면 조립하지 않고 이 문장을 그대로 보낸다. "
+                             f"H3는 줄바꿈을 지키고 {video.MAX_H3_PROMPT:,}자까지, 다른 모델은 공백을 정리하고 "
+                             f"{video.MAX_TEXT:,}자까지 받는다"),
     }
 
 
