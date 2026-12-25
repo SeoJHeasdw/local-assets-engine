@@ -96,6 +96,8 @@ def test_pieces_fit_the_game_grid_and_survive_export(tmp_path):
     for piece in report["pieces"].values():
         assert piece["exportProblems"] == [] and piece["triangles"] > 0
         assert (out / piece["files"]["fbx"]).stat().st_size > 0
+    # Square edges take most of the triangles away; exportProblems counted both levels in the FBX.
+    assert wall["trianglesLod1"] < 0.6 * wall["triangles"]
     # Unity bounds: the wall runs along x to the corner posts (cell + post), from the floor to the story.
     assert wall["boundsUnity"]["min"][0] == pytest.approx(-2.15, abs=0.01)
     assert wall["boundsUnity"]["max"][0] == pytest.approx(2.15, abs=0.01)

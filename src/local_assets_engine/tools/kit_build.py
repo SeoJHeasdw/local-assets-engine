@@ -11,6 +11,9 @@ on across pieces. Corner posts are square and map the same on all four sides, so
 pieces share at a corner draw identically instead of flickering. Rails, plates and roof rows end at
 the cell boundary so neighbors meet without overlapping faces.
 
+Timbers seen up close have their edges cut, which is most of a piece's triangles. ``SM_<name>_<piece>_LOD1``
+in the same FBX is the piece with square edges: same boards, same UVs, for when the cut is under a pixel.
+
 Outputs per piece: ``SM_<name>_<piece>.fbx`` (game) and ``.glb`` (preview textures), a 3/4 preview,
 and ``kit.json`` with triangles, Unity bounds and the export check; plus ``house.png`` (the pieces
 assembled the way the game places them), ``pieces.png`` and ``review.png``.
@@ -37,6 +40,7 @@ RAIL_HEIGHT = 1.0
 STAIR_STEPS, STAIR_LANDING, STAIR_HALF_WIDTH = 12, 0.4, 1.0
 FRAME = 0.12                   # door and window frame width
 BEVEL = 0.008
+LOD1_WORTH = 0.75              # a piece gets a LOD1 only when that has at most this share of the triangles
 
 
 def _v(*values):
@@ -95,10 +99,10 @@ class Atlas:
 class Builder:
     """One piece: oriented boxes with trim-sheet UVs in a bmesh."""
 
-    def __init__(self, atlas: Atlas, rng: np.random.Generator):
+    def __init__(self, atlas: Atlas, rng: np.random.Generator, *, cut_edges: bool = True):
         import bmesh
 
-        self.atlas, self.rng = atlas, rng
+        self.atlas, self.rng, self.cut_edges = atlas, rng, cut_edges
         self.bm = bmesh.new()
         self.uv = self.bm.loops.layers.uv.new("UVMap")
 
@@ -147,7 +151,7 @@ class Builder:
                     rel = loop.vert.co - start
                     loop[self.uv].uv = ((rel.dot(a) + u0) / period, face_base + rel.dot(right) * face_scale)
             made.append(face)
-        if bevel:
+        if bevel and self.cut_edges:
             import bmesh
 
             edges = list({edge for face in made for edge in face.edges})
@@ -570,30 +574,43 @@ def unity_bounds(obj) -> dict:
             "max": [round(high[0], 4), round(high[2], 4), round(high[1], 4)]}
 
 
+def extent(objects) -> tuple[float, ...]:
+    """Size of the box around the objects (a square edge can stand a few millimeters out of the cut one)."""
+    corners = [obj.matrix_world @ _v(*corner) for obj in objects for corner in obj.bound_box]
+    return tuple(max(c[i] for c in corners) - min(c[i] for c in corners) for i in range(3))
+
+
 def triangles(obj) -> int:
     obj.data.calc_loop_triangles()
     return len(obj.data.loop_triangles)
 
 
-def export(obj, folder: Path, stem: str) -> dict:
+def export(obj, folder: Path, stem: str, low=None) -> dict:
+    """Write the piece: the FBX with its LOD1 (``low``) when it has one, the preview GLB without."""
     import bpy
 
+    levels = [obj] if low is None else [obj, low]
     bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
+    for level in levels:
+        level.select_set(True)
     bpy.context.view_layer.objects.active = obj
     fbx, glb = folder / f"{stem}.fbx", folder / f"{stem}.glb"
     # Unity's default FBX import (Bake Axis Conversion off) reads Blender (x, y, z) as (-x, z, -y). A half turn about
     # Blender Z in the mesh data, undone after writing, puts the modelled +Y front on Unity +Z.
     turn = obj.matrix_world.inverted() @ _half_turn() @ obj.matrix_world
-    obj.data.transform(turn)
+    for level in levels:
+        level.data.transform(turn)
     try:
         bpy.ops.export_scene.fbx(filepath=str(fbx), use_selection=True, object_types={"MESH"},
                                  apply_scale_options="FBX_SCALE_UNITS", axis_forward="-Z", axis_up="Y",
                                  bake_space_transform=True, mesh_smooth_type="FACE", use_tspace=True,
                                  path_mode="STRIP", embed_textures=False)
     finally:
-        obj.data.transform(turn.inverted())
+        for level in levels:
+            level.data.transform(turn.inverted())
         bpy.context.view_layer.update()
+    if low is not None:
+        low.select_set(False)
     bpy.ops.export_scene.gltf(filepath=str(glb), export_format="GLB", use_selection=True, export_yup=True,
                               export_image_format="JPEG", export_jpeg_quality=88)
     return {"fbx": fbx.name, "glb": glb.name}
@@ -766,17 +783,27 @@ def main(argv: list[str] | None = None) -> int:
     objects, stats = {}, {}
     for i, piece in enumerate(pieces):
         print(progress_line(i, total, f"{piece} 만드는 중"), flush=True)
-        rng = np.random.default_rng(args.seed + zlib.crc32(piece.encode()))
-        k = Builder(atlas, rng)
-        build_piece(piece, k, args.cell, args.story, args.wall_thickness)
-        obj = k.finish(f"SM_{args.name}_{piece}", [kit, glass] if piece == "wall_window" else [kit])
-        objects[piece] = obj
         stem = f"SM_{args.name}_{piece}"
-        files = export(obj, args.output, stem)
-        dims = tuple(obj.dimensions)
-        problems = check_export(args.output / files["fbx"], triangles(obj), dims) + \
-            check_export(args.output / files["glb"], triangles(obj), dims)
-        stats[piece] = {"triangles": triangles(obj), "boundsUnity": unity_bounds(obj), "files": files,
+        levels = []
+        for label, cut_edges in ((stem, True), (f"{stem}_LOD1", False)):
+            # The same seed for both, so the boards and their UVs agree.
+            k = Builder(atlas, np.random.default_rng(args.seed + zlib.crc32(piece.encode())), cut_edges=cut_edges)
+            build_piece(piece, k, args.cell, args.story, args.wall_thickness)
+            levels.append(k.finish(label, [kit, glass] if piece == "wall_window" else [kit]))
+        obj, low = levels
+        if triangles(low) > triangles(obj) * LOD1_WORTH:
+            bpy.data.objects.remove(low, do_unlink=True)
+            low = None
+        objects[piece] = obj
+        files = export(obj, args.output, stem, low)
+        low_triangles = triangles(low) if low else None
+        problems = check_export(args.output / files["fbx"], triangles(obj) + (low_triangles or 0),
+                                extent([obj, low] if low else [obj])) + \
+            check_export(args.output / files["glb"], triangles(obj), extent([obj]))
+        if low:
+            bpy.data.objects.remove(low, do_unlink=True)
+        stats[piece] = {"triangles": triangles(obj), "trianglesLod1": low_triangles,
+                        "boundsUnity": unity_bounds(obj), "files": files,
                         "materials": [slot.material.name for slot in obj.material_slots], "exportProblems": problems}
     print(progress_line(len(pieces), total, "부품 미리보기 렌더 중"), flush=True)
     scene = stage_scene(max(16, args.samples // 2))

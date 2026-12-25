@@ -87,12 +87,14 @@ def run(ctx: "JobContext") -> None:
         asset = ctx.add_asset(
             kind="mesh", role="final", file=kit / stats["files"]["glb"], preview=kit / report["previews"][piece],
             meta={"variant": "building-kit", "label": "건축 부품", "name": f"{p['name']}_{piece}", "piece": piece,
-                  "kit": p["name"], "stats": {"triangles": stats["triangles"], "boundsUnity": stats["boundsUnity"]},
+                  "kit": p["name"],
+                  "stats": {"triangles": stats["triangles"], "trianglesLod1": stats["trianglesLod1"],
+                            "boundsUnity": stats["boundsUnity"]},
                   "files": {**{key: ctx.rel(kit / name) for key, name in stats["files"].items()}, **maps},
                   "materials": stats["materials"], "grid": report["grid"], "unityAxes": report["unityAxes"],
                   "reviewFile": ctx.rel(kit / report["review"]),
                   "houseFile": ctx.rel(kit / report["house"]) if report["house"] else None,
-                  "processingVersion": 1},
+                  "processingVersion": 2},
         )
         if stats["exportProblems"]:
             ctx.add_finding(severity="fail", code="mesh.game_export_mismatch", where="건축 부품 파일", asset_id=asset["id"],
