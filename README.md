@@ -155,8 +155,8 @@ curl -s localhost:47831/api/jobs/<작업 ID>
 
 손에 드는 도구·무기처럼 사진에서 비스듬히 누운 것은 `"upright": true`로 자루를 세운 뒤 길이를 맞춘다.
 
-이미지에서 만든 3D는 세 가지를 더 켤 수 있다. `"matchInput": true`는 입력 그림보다 어둡게 나온 색을 그림에 맞추고, `"flatten": true`는
-상자·가구의 평평해야 할 판에 생긴 굴곡을 편다. `"lods": 2`나 `3`은 멀리서 쓸 가벼운 단계를 같은 FBX에 함께 넣는다.
+이미지에서 만든 3D는 입력 그림보다 어둡게 나온 색을 그림에 저절로 맞춘다(`"matchInput": false`로 끈다). `"flatten": true`는 판자로 된
+상자·가구의 판에 생긴 굴곡을 편다. 가는 테나 장식이 붙은 물건에서는 가장자리가 거칠어지므로 켜지 않는다. `"lods": 2`나 `3`은 멀리서 쓸 가벼운 단계를 같은 FBX에 함께 넣는다.
 
 건축 부품은 생성 모델 대신 Blender로 격자에 맞춰 만든다. 재질을 한 번 받은 뒤(`python -m local_assets_engine.materials fetch`,
 약 50MB) 다음 명령을 쓴다. 결과는 `kit/`의 `SM_wood_<부품>.fbx`와 `kit/atlas/T_wood_kit_*.png`이고 `kit/review.png`에서

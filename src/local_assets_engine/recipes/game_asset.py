@@ -27,6 +27,7 @@ SHAPE_ERROR_WARN = 0.02
 # 원본 표본 중 이 비율 이상이 껍데기 밖에서 사라졌으면(얇은 돌출부 소실 등) 알린다.
 LOST_WARN = 0.001
 # UV가 덮는 텍셀 중 이 비율 이상에서 굽기 광선이 품질본에 닿지 않았으면 알린다.
+TORN_WARN = 0.5   # open edges a coarser level may add, in longest sides
 MISS_WARN = 0.01
 TOOL = [sys.executable, "-m", "local_assets_engine.tools.game_bake"]
 # 화면 속 물체 높이(픽셀). 1080p에서 0.5m 소품이 가까이·중간·멀리 있을 때의 크기쯤이다.
@@ -80,7 +81,6 @@ def prepare(params: dict[str, Any], presets: dict[str, Any], store: "JobStore") 
         "ao": bool_param(params, "ao", defaults["ao"]),
         "lods": int_param(params, "lods", defaults["lods"], 1, MAX_LODS),
         "flatten": bool_param(params, "flatten", defaults["flatten"]),
-        "matchInput": bool_param(params, "matchInput", defaults["matchInput"]),
         "name": name,
         "sizeMeters": size,
         "resize": params.get("sizeMeters") is not None,
@@ -90,6 +90,8 @@ def prepare(params: dict[str, Any], presets: dict[str, Any], store: "JobStore") 
         "inputView": input_view(meta.get("upright") or None),
         "subject": job["params"].get("subject", job.get("title", "")),
     }
+    # On by default wherever there is a picture to match; scans have none.
+    normalized["matchInput"] = bool_param(params, "matchInput", defaults["matchInput"] and bool(normalized["inputImage"]))
     if normalized["matchInput"] and not normalized["inputImage"]:
         raise PresetError("matchInput은 입력 그림이 남아 있는 품질본에만 쓸 수 있습니다.")
     return normalized, f"게임용 에셋 · {normalized['subject']}"
@@ -200,6 +202,12 @@ def run(ctx: "JobContext") -> None:
         ctx.add_finding(severity="warn", code="mesh.game_geometry_lost", where="게임용 메시", asset_id=asset["id"],
                         params={"lostFraction": error["lostFraction"], "lostMaxMeters": error["lostMaxMeters"]},
                         evidence=evidence)
+    levels = baked["lods"]
+    allowed = 1.5 * levels[0]["openEdgeMeters"] + TORN_WARN * max(baked["exportCheck"]["glb"]["dimensionsMeters"])
+    torn = [n for n, level in enumerate(levels) if level["openEdgeMeters"] > allowed]
+    if torn:
+        ctx.add_finding(severity="warn", code="mesh.game_lod_torn", where="먼 거리용 단계", asset_id=asset["id"],
+                        params={"levels": torn, "openEdgeMeters": [level["openEdgeMeters"] for level in levels]}, evidence=evidence)
 
 
 GAME_ASSET = Recipe("game-asset", "게임용 에셋 굽기", prepare, run)

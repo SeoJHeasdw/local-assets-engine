@@ -142,6 +142,8 @@ def test_a_game_size_scales_the_same_bake_without_a_new_master(tmp_path):
     assert faces[0] == meta["stats"]["triangles"] == bake["exportCheck"]["glb"]["triangles"]
     assert sum(faces) == bake["exportCheck"]["fbx"]["triangles"]
     assert faces[1] == pytest.approx(faces[0] * 0.4, abs=4) and faces[2] == pytest.approx(faces[0] * 0.16, abs=4)
+    # Welded along the UV seams: a closed ball stays closed.
+    assert [level["openEdgeMeters"] for level in bake["lods"]] == [0, 0, 0]
     assert 0 < bake["lods"][1]["p95Meters"] < bake["lods"][2]["p95Meters"] < 0.3
 
 
@@ -169,8 +171,21 @@ def test_each_material_gets_its_own_colour_correction():
     assert np.abs(same - 1).max() < 0.02
 
 
+def test_a_part_does_not_learn_the_colour_it_is_laid_over():
+    # The model never lies exactly over the picture: most of the teal part falls on wood there.
+    wood, teal = (colour_match.linear(np.array(c) / 255) for c in ((150, 90, 60), (60, 140, 120)))
+    mine = np.concatenate([np.tile(wood, (4000, 1)), np.tile(teal, (1500, 1))])
+    wanted = np.concatenate([np.tile(wood * 1.6, (5100, 1)), np.tile(teal * 1.3, (400, 1))])
+    wanted = wanted * np.random.default_rng(1).lognormal(0, 0.2, (len(wanted), 1))
+    table = colour_match.colour_table(mine, wanted)
+    board, part = (colour_match.linear(colour_match.corrected(colour_match.encoded(c), table)) / c for c in (wood, teal))
+    assert board == pytest.approx(1.5, abs=0.15)
+    assert part == pytest.approx(1.3, abs=0.15) and np.ptp(part) < 0.1
+
+
 def test_match_input_corrects_the_baked_map_or_says_why_not(tmp_path):
     store, source_id, request = master_job(tmp_path)
+    assert prepare(request, load_presets(), store)[0]["matchInput"] is False
     with pytest.raises(PresetError, match="matchInput"):
         prepare({**request, "matchInput": True}, load_presets(), store)
     picture = store.job_dir(source_id) / "mesh" / "input.png"
@@ -178,8 +193,8 @@ def test_match_input_corrects_the_baked_map_or_says_why_not(tmp_path):
     ball_picture((1.6, 1)).rotate(90).save(picture)
     # The generator knew its camera.
     store.update(source_id, lambda j: j["assets"][0]["meta"].update(upright={"matrix": [[0, -1, 0], [1, 0, 0], [0, 0, 1]]}))
-    params, _ = prepare({**request, "matchInput": True}, load_presets(), store)
-    assert params["inputView"] == (90.0, 0.0)
+    params, _ = prepare(request, load_presets(), store)
+    assert params["matchInput"] and params["inputView"] == (90.0, 0.0)
     runner = Runner(store, recipes={GAME_ASSET.id: GAME_ASSET})
     run = lambda name: runner.run_job(runner.create("game-asset", {
         **request, "targetFaces": 300, "textureSize": 512, "ao": False, "matchInput": True, "name": name})["id"])

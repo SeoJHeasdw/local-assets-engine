@@ -580,7 +580,12 @@ def _occlusion_group():
 
 
 def coarser(low, name: str, faces: int):
-    """A copy of ``low`` thinned to about ``faces`` triangles; it keeps the UVs, so every LOD reads the same maps."""
+    """A copy of ``low`` thinned to about ``faces`` triangles; it keeps the UVs, so every LOD reads the same maps.
+
+    glTF splits vertices along UV seams. Thinned like that, each side of a seam goes its own way and the level cracks open,
+    so the seams are welded first (the UVs live on the corners and stay) and the shading comes back from ``low``.
+    """
+    import bmesh
     import bpy
 
     lod = bpy.data.objects.new(name, low.data.copy())
@@ -590,11 +595,39 @@ def coarser(low, name: str, faces: int):
     bpy.ops.object.select_all(action="DESELECT")
     lod.select_set(True)
     bpy.context.view_layer.objects.active = lod
+    if lod.data.has_custom_normals:
+        bpy.ops.mesh.customdata_custom_splitnormals_clear()
+    mesh = bmesh.new()
+    mesh.from_mesh(lod.data)
+    bmesh.ops.remove_doubles(mesh, verts=mesh.verts, dist=1e-5 * max(low.dimensions))
+    mesh.to_mesh(lod.data)
+    mesh.free()
+    lod.data.shade_smooth()
     modifier = lod.modifiers.new("lod", "DECIMATE")
     modifier.use_collapse_triangulate = True
     modifier.ratio = min(1.0, faces / _triangles(low))
     bpy.ops.object.modifier_apply(modifier=modifier.name)
+    shading = lod.modifiers.new("shading", "DATA_TRANSFER")
+    shading.object = low
+    shading.use_loop_data = True
+    shading.data_types_loops = {"CUSTOM_NORMAL"}
+    shading.loop_mapping = "POLYINTERP_NEAREST"
+    bpy.ops.object.modifier_apply(modifier=shading.name)
     return lod
+
+
+def open_edges(obj) -> float:
+    """Length in meters of the edges only one triangle uses, seams counted as closed: holes, cracks and open borders."""
+    import numpy as np
+
+    coords, triangles = mesh_arrays(obj)
+    span = float(np.ptp(coords, axis=0).max())
+    _, first, same = np.unique(np.round(coords / (2e-5 * span)).astype(np.int64), axis=0, return_index=True, return_inverse=True)
+    corner = same.reshape(-1)[triangles]
+    edges = np.sort(np.concatenate([corner[:, [0, 1]], corner[:, [1, 2]], corner[:, [2, 0]]]), axis=1)
+    edges, uses = np.unique(edges[edges[:, 0] != edges[:, 1]], axis=0, return_counts=True)
+    lone = first[edges[uses == 1]]
+    return round(float(np.linalg.norm(coords[lone[:, 0]] - coords[lone[:, 1]], axis=1).sum()), 4)
 
 
 def drift(full, lod) -> dict[str, float]:
@@ -800,7 +833,7 @@ def bake(args) -> int:
         low.name = low.data.name = f"SM_{args.name}_LOD0"
         for level in range(1, args.lods):
             levels.append(coarser(low, f"SM_{args.name}_LOD{level}", round(_triangles(low) * LOD_SHARE ** level)))
-    lods = [{"triangles": _triangles(level), **({} if level is low else drift(low, level))} for level in levels]
+    lods = [{"triangles": _triangles(level), "openEdgeMeters": open_edges(level), **({} if level is low else drift(low, level))} for level in levels]
     bpy.ops.object.select_all(action="DESELECT")
     for level in levels:
         level.select_set(True)

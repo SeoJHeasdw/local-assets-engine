@@ -20,6 +20,7 @@ GRID = 17              # nodes per channel of the table, evenly spaced in sRGB
 SIDE = 192             # both pictures are cropped to the object and shrunk to this
 SPREAD = 9.0           # reach of a sample in Lab units; lightness counts half
 PRIOR = 40.0           # samples' worth of the overall ratio mixed in where few colours were seen
+HUE = 6.0              # degrees two linear colours may turn apart and still be the same material
 FLOOR = 0.02           # linear offset that keeps nearly black channels from exploding
 GAIN = (0.6, 2.2)
 MIN_OVERLAP = 0.85     # silhouettes that agree less than this are not compared
@@ -66,10 +67,17 @@ def colour_table(mine: Array, wanted: Array, seed: int = 0) -> Array:
         chosen = np.random.default_rng(seed).choice(len(mine), 6000, replace=False)
         mine, wanted = mine[chosen], wanted[chosen]
     ratio = np.log((wanted + FLOOR) / (mine + FLOOR))
-    overall = np.median(ratio, axis=0)
+    # The model never lies exactly over the picture. A spot that is coral here and wood there teaches nothing about coral:
+    # only spots of the same hue count, and a small part that found none keeps the overall gain.
+    own, seen = (x + FLOOR for x in (mine, wanted))
+    turn = np.degrees(np.arccos(np.clip((own * seen).sum(axis=1) / (np.linalg.norm(own, axis=1) * np.linalg.norm(seen, axis=1)), -1, 1)))
+    same = np.exp(-0.5 * (turn / HUE) ** 2)
+    kept = same > 0.5 if (same > 0.5).sum() > 100 else np.ones(len(same), dtype=bool)
+    # The overall gain changes the light only; what tint a colour gets must come from that colour.
+    overall = np.full(3, np.median(ratio[kept].mean(axis=1)))
     scale = np.array([0.5, 1.0, 1.0]) / SPREAD
     samples = lab(mine) * scale
-    trust = np.ones(len(samples))
+    trust = same.copy()
 
     def around(points: Array) -> Array:
         found = np.empty_like(points)
@@ -82,7 +90,7 @@ def colour_table(mine: Array, wanted: Array, seed: int = 0) -> Array:
     # Highlights, shadows and misplaced edges in the picture are outliers of their own colour: they lose their say.
     for _ in range(4):
         miss = np.linalg.norm(ratio - around(samples), axis=1)
-        trust = 1 / (1 + (miss / max(np.median(miss) * 0.7, 0.03)) ** 2)
+        trust = same / (1 + (miss / max(np.median(miss[kept]) * 0.7, 0.03)) ** 2)
     axis = np.linspace(0, 1, GRID)
     nodes = lab(linear(np.stack(np.meshgrid(axis, axis, axis, indexing="ij"), axis=-1))).reshape(-1, 3)
     return np.clip(np.exp(around(nodes * scale)), *GAIN).reshape(GRID, GRID, GRID, 3)

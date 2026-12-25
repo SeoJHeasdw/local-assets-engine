@@ -869,6 +869,13 @@ def surface(spec: Spec, p: Array, n: Array, seed: int) -> dict[str, Array]:
             after = smoothstep(0.38, 0.62, before + 0.32 * noise.fbm(p * 75.0 + 12.0, 2) * (1 - np.abs(2 * before - 1)) * 2)
             role *= ((1 - after) / np.maximum(1 - before, 1e-6))[:, None]
             role[:, i] = after
+    # Cloth that gets tinted ends sharply: the tint cannot reach the leather's share of a mix, which would leave a pale rim.
+    if "outfit" in names:
+        i = names.index("outfit")
+        before = role[:, i].copy()
+        after = (before > 0.5).astype(float)
+        role *= ((1 - after) / np.maximum(1 - before, 1e-6))[:, None]
+        role[:, i] = after
     color = np.zeros((len(p), 3))
     gloss = np.zeros(len(p))
     metal = np.zeros(len(p))

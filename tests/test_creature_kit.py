@@ -248,3 +248,14 @@ def test_outfit_ships_grey_once_with_a_mask_and_halved_tints(tmp_path):
         # What URP Lit does: colour x lerp(1, 2 x detail, mask).
         shown = shapes.srgb_to_linear(base[0, 0, :3]) * 2 * shapes.srgb_to_linear(tint)
         assert np.allclose(shown, shapes.hex_color(hexcode), atol=0.012), key
+
+
+def test_tinted_cloth_ends_sharply_and_keeps_its_own_shading():
+    spec = shapes.player()
+    x, z = np.meshgrid(np.linspace(-0.12, 0.12, 60), np.linspace(0.7, 1.3, 90))
+    p = np.stack([x.ravel(), np.full(x.size, -0.14), z.ravel()], axis=1)
+    part = shapes.surface(spec, p, np.tile([0.0, -1.0, 0.0], (len(p), 1)), 3)
+    cloth = part["outfit"] > 0
+    assert set(np.unique(part["outfit"])) == {0.0, 1.0}
+    grey = part["color"][cloth]
+    assert np.allclose(grey, grey[:, :1]) and grey.std() > 0 and np.median(grey) == pytest.approx(shapes.hex_color("#c8c8c8")[0], rel=0.08)

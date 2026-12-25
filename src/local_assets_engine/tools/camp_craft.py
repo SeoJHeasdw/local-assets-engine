@@ -776,20 +776,20 @@ HOLD = 0.11   # where a worker holds a tool, above the foot of its handle
 
 
 def door_leaf(s: Shop) -> list[Part]:
-    """The leaf of the wooden wall's door, 1.54 x 2.36 m: boards on two ledges, hung at x = 0 and reaching to -X (Unity +X)."""
+    """The leaf of the wooden wall's door, 1.54 x 2.36 m: boards on two ledges, hung at x = 0 and reaching to +X."""
     parts = []
-    edges = np.linspace(-0.03, -1.57, 5)
+    edges = np.linspace(0.03, 1.57, 5)
     for k, (x0, x1) in enumerate(zip(edges, edges[1:])):
-        parts.append(s.plank("Boards", ((x0 + x1) / 2, 0, 1.2 + s.rng.normal(0, 0.003)), (x0 - x1 - 0.005, 0.044, 2.35), 0.007, 0.1))
+        parts.append(s.plank("Boards", ((x0 + x1) / 2, 0, 1.2 + s.rng.normal(0, 0.003)), (x1 - x0 - 0.005, 0.044, 2.35), 0.007, 0.1))
     for z in (0.36, 2.04):
-        parts.append(s.beam("Ledges", (-0.8, 0.034, z), (1.4, 0.026, 0.15), "TimberDark", 0.006))
-        parts.append(_strap("Hinges", "Iron", [(-0.034, -0.0225, z), (-0.92, -0.0225, z)], 0.062, 0.007, (0, -1, 0)))
-    parts.append(s.brace("Ledges", (-0.2, 0.033, 0.43), (-1.4, 0.033, 1.97), 0.13, 0.024, "TimberDark"))
+        parts.append(s.beam("Ledges", (0.8, 0.034, z), (1.4, 0.026, 0.15), "TimberDark", 0.006))
+        parts.append(_strap("Hinges", "Iron", [(0.034, -0.0225, z), (0.92, -0.0225, z)], 0.062, 0.007, (0, -1, 0)))
+    parts.append(s.brace("Ledges", (0.2, 0.033, 0.43), (1.4, 0.033, 1.97), 0.13, 0.024, "TimberDark"))
     for sign, y in ((-1, -0.024), (1, 0.024)):
         a = np.linspace(0, math.tau, 8)[:-1]
-        loop = np.stack([-1.38 + 0.05 * np.cos(a), np.full(7, y + sign * 0.014), 1.05 + 0.05 * np.sin(a)], axis=1)
+        loop = np.stack([1.38 + 0.05 * np.cos(a), np.full(7, y + sign * 0.014), 1.05 + 0.05 * np.sin(a)], axis=1)
         parts.append(sweep("Handle", "Iron", loop, 0.0085, 3, closed=True))
-        parts.append(_strap("Handle", "Iron", [(-1.38, y, 1.08), (-1.38, y, 1.14)], 0.036, 0.02, (0, sign, 0)))
+        parts.append(_strap("Handle", "Iron", [(1.38, y, 1.08), (1.38, y, 1.14)], 0.036, 0.02, (0, sign, 0)))
     return parts
 
 
@@ -852,7 +852,7 @@ def carry_log(s: Shop) -> list[Part]:
     """What a worker carries on its head: a mossy log along X with a stub of a branch, lying on z = 0."""
     log = s.log("Log", (-0.28, 0, 0.08), (0.28, 0, 0.08), 0.08, "TimberDark", 10, 0.006)
     stub = s.log("Stub", (0.1, 0.03, 0.12), (0.15, 0.075, 0.2), 0.024, "TimberDark", 6, 0.0)
-    return [log, stub, _moss(s, "Moss", (-0.09, 0.0, 0.148), (0.11, 0.055, 0.022)), _blade("Leaves", "Foliage", (0.148, 0.073, 0.195), (0.2, 0.1, 0.27), 0.06, 0.02, 0.2, 4)]
+    return [log, stub, _moss(s, "Moss", (-0.09, 0.0, 0.148), (0.11, 0.055, 0.022))]
 
 
 PIECES = {name: globals()[name] for name in ("straw_nest", "big_chest", "campfire", "workbench", "wood_chair", "wood_table", "lantern",

@@ -156,7 +156,7 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `image-to-3d` | `imagePath`(절대 경로), `uploadId`, 또는 `source: {jobId, assetId}`, 3D 입력, `removeBackground` | 배경 제거 켬 |
 | `repair-mesh` | `source: {jobId, assetId}`(완료된 이전 KDTree 메시) | 원본의 시드·해상도·면 수·크기 유지 |
 | `refine-mesh` | `source: {jobId, assetId}`(감축 전 원본이 있는 완료된 메시), 3D 출력 설정 | 원래 시드·형상 해상도, 현재 품질 기본값 |
-| `game-asset` | `source: {jobId, assetId}`(완료된 품질본 메시), `targetFaces` 100~200,000, `textureSize` 512·1024·2048·4096, `ao`, `lods` 1~3, `flatten`, `matchInput`, `sizeMeters` 0.01~1,000(가장 긴 변), `upright`, `name`(영문 소문자·숫자·`_`, 40자 이하) | `presets.json`의 `mesh.gameAsset`(3,000, 1024, AO 켬, 1단계, 형상·색 그대로, `asset`), 크기는 품질본의 `sizeMeters`, 세우지 않음 |
+| `game-asset` | `source: {jobId, assetId}`(완료된 품질본 메시), `targetFaces` 100~200,000, `textureSize` 512·1024·2048·4096, `ao`, `lods` 1~3, `flatten`, `matchInput`, `sizeMeters` 0.01~1,000(가장 긴 변), `upright`, `name`(영문 소문자·숫자·`_`, 40자 이하) | `presets.json`의 `mesh.gameAsset`(3,000, 1024, AO 켬, 1단계, 형상 그대로, 입력 그림이 있으면 색을 맞춤, `asset`), 크기는 품질본의 `sizeMeters`, 세우지 않음 |
 | `building-kit` | `name`(영문 소문자·숫자·`_`, 24자 이하), `pieces`(아래 부품 중 고름), `seed`, `atlasWidth` 1024·2048·4096, `cellMeters`, `storyMeters`, `wallThickness`, `referenceImage`(검수판용 경로) | `presets.json`의 `buildingKit`(`wood`, 10종 전부, 7, 2048, 4m, 3m, 0.25m) |
 | `terrain-texture` | `preset`(필수, `terrain.presets`), `name`, `layer`(질감 스캔 id), `roughness` [낮음, 높음], `patch` `{scan, coverage 0.02~0.9, noiseMeters, roughness}` 또는 null, `tileMeters` 0.25~32, `size` 1024·2048·4096, `seed`, `patchMeters`, `flatten` 0~1, `flattenMeters`, `grade` `{hueShift, saturation, value, maxSaturation}` | 프리셋 값, 2048, 시드 1, 조각 0.5m, 얼룩 0.5·0.6m |
 | `scan-mesh` | `scan`(필수, 모델 스캔 id), `heightMeters`(필수, 땅 위 높이) 0.02~50, `widthMeters`(가장 긴 가로), `bury` 0~0.6, `yaw`, `saturation` 0~2, `value` 0.5~1.5, `name` | 바닥 5% 자름, 돌리지 않음, 색 그대로 |
@@ -275,7 +275,8 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `mesh.parts_merged` (`warn`) | 원본에서 떨어져 있던 의미 있는 부품(면적 0.2%·200면 이상) 둘 이상이 재구성의 같은 바깥 면에 대응한다. 좁은 틈이 메워졌을 수 있다 | `merged`, `source`, `reconstructed` |
 | `mesh.game_shape_error` (`warn`) | `game-asset`의 저면 메시와 품질본의 보이는 면 사이 95% 표면 거리가 가장 긴 변의 2%를 넘었다 | `p95Meters`, `p95Relative` |
 | `mesh.game_geometry_lost` (`warn`) | 품질본에서 보이던 면 표본의 0.1% 이상이 게임용에서 메워지거나 사라졌다(홈·틈·얇은 부분) | `lostFraction`, `lostMaxMeters` |
-| `mesh.game_colour_unmatched` (`warn`) | `matchInput`을 켰지만 품질본과 입력 그림의 실루엣이 85%보다 적게 겹쳐 색을 그대로 두었다 | `silhouetteIoU` |
+| `mesh.game_colour_unmatched` (`warn`) | 색을 맞추려 했지만 품질본과 입력 그림의 실루엣이 85%보다 적게 겹쳐 색을 그대로 두었다 | `silhouetteIoU` |
+| `mesh.game_lod_torn` (`warn`) | 먼 거리용 단계의 열린 모서리가 1단계의 1.5배와 가장 긴 변의 절반을 더한 길이를 넘었다(이음새가 갈라짐) | `levels`, `openEdgeMeters` |
 | `mesh.game_bake_misses` (`warn`) | UV가 덮는 텍셀의 1%보다 많은 곳에서 굽기 광선이 품질본에 닿지 않았다(`game/bake-misses.png`) | `missFraction` |
 | `mesh.inward_normals` (`warn`) | `creature-kit`에서 노멀맵이 메시 안쪽을 향하는 표면이 0.1%를 넘었다(텍셀이 엉뚱한 표면으로 옮겨졌거나 기복이 너무 가파름) | `share` |
 | `mesh.camp_triangles` (`warn`) | `camp-kit` 부품의 LOD0(빛나는 곳·잎·열매 포함)이 maxmax 가구 예산 2,000 삼각형을 넘었다 | `triangles`, `budget` |
@@ -477,9 +478,10 @@ GLB +Z). 사진처럼 비스듬히 누운 도구·무기에 쓴다. 세운 뒤�
    끝까지 채운다. 그다음 노멀맵에서 AO가 0.45 아래이고 탄젠트 z가 0.8 아래인 텍셀을 둘이 낮을수록 더 저면 노멀(0,0,1)
    쪽으로 섞고(smoothstep), 모든 텍셀의 z를 0.3 이상(저면 대비 72.5° 이내)으로 둔다. 광선이 닿은 텍셀 중 바뀐
    비율은 `bake.softenedNormalFraction`이다.
-   `matchInput`을 켜면 굽기 전에 `colour-match`가 품질본을 입력 그림의 시점에서 조명 없이 렌더해 그림과 겹치고, 같은 자리의 색 비율을
+   `matchInput`이면(입력 그림이 있으면 기본) 굽기 전에 `colour-match`가 품질본을 입력 그림의 시점에서 조명 없이 렌더해 그림과 겹치고, 같은 자리의 색 비율을
    재질 색(Lab)마다 따로 배운 17³ 표(`game/colour-table.npy`)로 색 맵을 고친다. 생성 모델은 나무 같은 재질을 그림보다 1.5배쯤 어둡게,
-   쇠는 거의 그대로 추정해서 한 배율로는 맞지 않는다. 실루엣이 85%보다 적게 겹치면 고치지 않고 알린다. 전후 차이는 `stats.colour`에 있다.
+   쇠는 거의 그대로 추정해서 한 배율로는 맞지 않는다. 그림과 모델은 조금씩 어긋나므로 색조가 6° 넘게 다른 자리는 다른 재질로 보고
+   배우지 않으며, 배울 자리가 없는 색은 밝기만 전체 비율로 고친다. 실루엣이 85%보다 적게 겹치면 고치지 않고 알린다. 전후 차이는 `stats.colour`에 있다.
 5. 저면 메시에 맵을 연결해 `SM_<name>.glb`(AO는 glTF occlusion)와 `SM_<name>.fbx`(미터·Y-up, PNG는 옆에 둔다)를 쓴다.
    `T_<name>_metallicsmoothness.png`는 Unity URP Lit용으로 R에 금속성, G에 AO(끄면 1), A에 1−거칠기를 담는다. G는
    Occlusion Map 슬롯이 읽는 채널이라 같은 텍스처를 Metallic Map과 Occlusion Map에 함께 쓸 수 있다. `lods`가 2 이상이면 FBX에

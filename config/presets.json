@@ -111,7 +111,7 @@
       "ao": true,
       "lods": 1,
       "flatten": false,
-      "matchInput": false
+      "matchInput": true
     }
   },
   "meshModels": [

@@ -86,8 +86,8 @@ def test_worker_tools_stand_on_their_handle_with_the_head_up(pieces):
 def test_door_leaf_hangs_at_its_hinge_and_fits_the_frame(pieces):
     points = np.concatenate([p.verts for p in pieces["door_leaf"]])
     low, high = points.min(axis=0), points.max(axis=0)
-    # maxmax: hinge at x = 0, opening 1.6 x 2.4 m, leaf to Unity +X (-X here).
-    assert -1.6 < low[0] < -1.5 and -0.06 < high[0] < 0 and 0 < low[2] < 0.05 and 2.33 < high[2] < 2.4
+    # maxmax: hinge at x = 0, opening 1.6 x 2.4 m, leaf to +X.
+    assert 1.5 < high[0] < 1.6 and 0 < low[0] < 0.06 and 0 < low[2] < 0.05 and 2.33 < high[2] < 2.4
     assert max(-low[1], high[1]) < 0.06
 
 
