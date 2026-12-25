@@ -244,6 +244,11 @@ class Spec:
     own_soft: float = 0.006         # how softly neighbouring primitive colours blend (m)
     template: str = "blob"          # ART_AND_AI body template (blob, biped_small, quadruped_small, floater, humanoid)
     note: str = ""
+    coat: float = 1.0               # scale of strands, feathers and wisps
+    center: tuple = (0.0, 0.0, 0.0)  # middle of the body, for feather rows
+    flow: Callable[[Array, Array], Array] | None = None    # comb direction of the coat at (p, n); None: away from the nose
+    folds: Callable[[Array, Array, Noise], Array] | None = None  # creases (m) of cloth and leather, in the clay and the maps
+    marks: Callable[[Array, Array, dict], dict] | None = None    # seams, stitches and pockets, drawn per texel
 
     def sdf(self, p: Array) -> Array:
         d = None
@@ -426,13 +431,15 @@ def peeper() -> Spec:
         "bell": Mat("#e2b24f", "#d6a443", 0.55, "smooth", 0.04),
         "beak": Mat("#e98f58", None, 0.45, "smooth", 0.02),
         "blush": Mat("#ee9d93", None, 0.25, "feather", 0.02),
+        "slot": Mat("#4a3420", None, 0.3, "smooth", 0.0),
     }
     prims = [
         ellipsoid((0, 0, 0.225), (0.17, 0.16, 0.168), "feather"),
-        ellipsoid((0.162, 0.035, 0.205), (0.028, 0.09, 0.055), "wing", r=rot(-30, 0, 8), k=0.02),
-        ellipsoid((-0.162, 0.035, 0.205), (0.028, 0.09, 0.055), "wing", r=rot(-30, 0, -8), k=0.02),
-        ellipsoid((0, 0.17, 0.2), (0.055, 0.065, 0.02), "wing", r=rot(-35, 0, 0), k=0.02),
-        *chain([(0, -0.152, 0.255), (0, -0.188, 0.25)], [0.026, 0.01], "beak", k=0.008),
+        ellipsoid((0.162, 0.03, 0.212), (0.027, 0.085, 0.056), "wing", r=rot(-30, 0, 8), k=0.02),
+        ellipsoid((-0.162, 0.03, 0.212), (0.027, 0.085, 0.056), "wing", r=rot(-30, 0, -8), k=0.02),
+        # Beak: a short upper bill over a smaller lower one.
+        *chain([(0, -0.15, 0.258), (0, -0.196, 0.249)], [0.025, 0.008], "beak", k=0.004),
+        *chain([(0, -0.15, 0.241), (0, -0.182, 0.239)], [0.018, 0.007], "beak", k=0.002),
         # Bell crest: stem, flared skirt, rim, dome and knob.
         *chain([(0, 0.0, 0.37), (0, 0.003, 0.4)], [0.013, 0.013], "bell", k=0.012),
         cone((0, 0.004, 0.402), (0, 0.004, 0.445), 0.05, 0.032, "bell", k=0.004),
@@ -440,6 +447,14 @@ def peeper() -> Spec:
         ellipsoid((0, 0.004, 0.447), (0.034, 0.034, 0.03), "bell", k=0.01),
         ellipsoid((0, 0.004, 0.483), (0.012, 0.012, 0.012), "bell", k=0.005),
     ]
+    # Flight feathers step out behind each wing, and a fan of three makes the tail.
+    for s in (1, -1):
+        for j, (y, z, length) in enumerate(((0.095, 0.2, 0.05), (0.085, 0.178, 0.045), (0.07, 0.158, 0.04))):
+            prims.append(cone((s * 0.166, y - 0.03, z), (s * (0.17 + 0.004 * j), y + length, z - 0.03), 0.017, 0.009, "wing", k=0.008))
+    for a in (-28, 0, 28):
+        d = np.array([math.sin(math.radians(a)), math.cos(math.radians(a)), 0.55])
+        root = np.array([0, 0.135, 0.175])
+        prims.append(cone(root, root + d * 0.09, 0.022, 0.014, "wing", k=0.01))
     for s in (1, -1):
         prims += chain([(s * 0.06, 0.0, 0.09), (s * 0.065, -0.01, 0.022)], [0.014, 0.012], "beak", k=0.01)
         for toe in (-0.025, 0.0, 0.025):
@@ -447,11 +462,12 @@ def peeper() -> Spec:
     paints = [
         Paint(both(in_ellipsoid((0, -0.13, 0.2), (0.13, 0.09, 0.13), 0.012), facing((0, -1, 0), -0.15, 0.25)), "belly"),
         Paint(mirrored(lambda s: in_ellipsoid((s * 0.105, -0.13, 0.235), (0.034, 0.03, 0.022), 0.008)), "blush"),
+        Paint(both(in_ellipsoid((0, -0.185, 0.253), (0.034, 0.04, 0.03), 0.003), facing((0, -1, 0), -1.0, -0.9)), "beak"),
         # A dark slot across the bell skirt so it reads as a bell.
-        Paint(both(in_ellipsoid((0, -0.04, 0.418), (0.012, 0.03, 0.01), 0.003)), "wing"),
+        Paint(both(in_ellipsoid((0, -0.045, 0.414), (0.009, 0.03, 0.013), 0.002)), "slot"),
     ]
     eyes = [Eye(s * 0.07, 0.29, 0.052, 0.064) for s in (1, -1)]
-    return Spec("peeper", 0.5, prims, mats, paints, eyes, faces=4800, template="biped_small",
+    return Spec("peeper", 0.5, prims, mats, paints, eyes, faces=5600, template="biped_small", center=(0, 0, 0.225),
                 note="0.45 m body (0.50 m with the crest), two-legged bird; bell-shaped crest")
 
 
@@ -486,7 +502,7 @@ def thornling() -> Spec:
         zz = 1 - (i + 0.5) / 80 * 2
         rad = math.sqrt(1 - zz * zz)
         d = np.array([math.cos(golden * i) * rad, math.sin(golden * i) * rad, zz])
-        if d[2] > -0.05 and d[1] > -0.2:
+        if d[2] > -0.05 and d[1] > -0.2 and not (d[1] < 0.05 and abs(d[0]) > 0.35 and d[2] > 0.3):
             tufts.append(d)
     lengths = []
     for d in tufts:
@@ -522,6 +538,7 @@ def mossbun() -> Spec:
         "fur": Mat("#dbc9a8", "#d3c19f", 0.18, "fur", 0.04),
         "cream": Mat("#f5ecdc", None, 0.2, "fur", 0.02),
         "inner": Mat("#e6a7a2", None, 0.25, "fur", 0.02),
+        "nose": Mat("#dd8f8c", None, 0.4, "skin", 0.0),
         "moss": Mat("#728f3c", "#8ea548", 0.08, "moss", 0.14),
         "leaf": Mat("#8cb14f", None, 0.3, "smooth", 0.05),
         "ink": Mat("#3b2b24", None, 0.3, "smooth", 0.0),
@@ -549,7 +566,7 @@ def mossbun() -> Spec:
         Paint(both(in_ellipsoid((0, -0.19, 0.245), (0.065, 0.05, 0.045), 0.01), facing((0, -1, 0), 0.0, 0.4)), "cream"),
         Paint(both(in_ellipsoid((0, -0.07, 0.12), (0.1, 0.1, 0.1), 0.02), facing((0, -1, 0), 0.0, 0.4)), "cream"),
         Paint(both(in_ellipsoid((0, 0.09, 0.25), (0.15, 0.17, 0.09), 0.02), noisy(16, -0.25, 0.15)), "moss"),
-        Paint(in_ellipsoid((0, -0.203, 0.267), (0.014, 0.01, 0.01), 0.004), "inner"),
+        Paint(in_ellipsoid((0, -0.203, 0.267), (0.0125, 0.012, 0.008), 0.0015), "nose"),
         Paint(smile(0, 0.236, 0.018, 30.0, 0.005), "ink"),
     ]
     eyes = [Eye(s * 0.058, 0.3, 0.047, 0.057) for s in (1, -1)]
@@ -584,7 +601,7 @@ def bramblehog() -> Spec:
         *chain([(0, 0.46, 0.43), (0.02, 0.51, 0.48), (0.0, 0.5, 0.53)], [0.025, 0.02, 0.015], "fur", k=0.02),
     ]
     for s in (1, -1):
-        prims += chain([(s * 0.078, -0.48, 0.29), (s * 0.1, -0.53, 0.33), (s * 0.09, -0.535, 0.38)],
+        prims += chain([(s * 0.078, -0.48, 0.29), (s * 0.108, -0.53, 0.33), (s * 0.114, -0.535, 0.38)],
                        [0.019, 0.013, 0.005], "tusk", k=0.006)
         for y in (-0.16, 0.28):
             prims.append(cone((s * 0.14, y, 0.25), (s * 0.14, y - 0.01, 0.03), 0.075, 0.058, "fur", k=0.05))
@@ -619,6 +636,8 @@ def bramblehog() -> Spec:
                                    r=rot(0, 0, math.degrees(math.atan2(out[1], out[0]))) @ rot(70, 0, 0), k=0.004))
     prims.append(ground_cut(0.0, 0.01))
     paints = [
+        # Where a coil runs under a leg only the leg shows.
+        *(Paint(mirrored(lambda s, y=y: in_ellipsoid((s * 0.165, y, 0.23), (0.105, 0.125, 0.24), 0.01)), "fur") for y in (-0.165, 0.275)),
         Paint(below(0.05, 0.012), "hoof"),
         Paint(mirrored(lambda s: in_ellipsoid((s * 0.032, -0.6, 0.33), (0.015, 0.012, 0.022), 0.004)), "ink"),
     ]
@@ -683,7 +702,7 @@ def night_giant() -> Spec:
         prims += chain([base, mid, base + d * length + np.array([0, 0.06, 0.0])], [0.08, 0.045, 0.01], "deep", k=0.06)
     paints = [Paint(either(below(0.45, 0.2), noisy(3.5, 0.3, 0.2)), "deep")]
     eyes = [Eye(s * 0.1, 1.11, 0.1, 0.064, tilt=16, glint=False) for s in (1, -1)]
-    return Spec("night_giant", 1.6, prims, mats, paints, eyes, faces=7500, own_soft=0.03,
+    return Spec("night_giant", 1.6, prims, mats, paints, eyes, faces=7350, own_soft=0.03,
                 template="floater", note="base mesh 1.6 m; the game draws it at visualScale 2.6")
 
 
@@ -736,6 +755,18 @@ def player_weight_splits(p: Array) -> list[tuple[str, str, Array]]:
     return splits
 
 
+def soften_shoulders(w: Array, p: Array) -> Array:
+    """The arm takes over gradually across the shoulder, so the cap of the shoulder stays low when the arm hangs."""
+    bones = list(PLAYER_BONES)
+    w = w.copy()
+    for side, s in (("Left", 1), ("Right", -1)):
+        i, j = bones.index(f"{side}UpperArm"), bones.index("Chest")
+        given = w[:, i] * (1 - smoothstep(0.115, 0.235, s * p[:, 0]))
+        w[:, i] -= given
+        w[:, j] += given
+    return w
+
+
 def split_player_weights(w: Array, p: Array, limit: int = 4, floor: float = 0.01) -> Array:
     """Hand weight to the unposed children of player_weight_splits without changing any current pose.
 
@@ -760,79 +791,8 @@ def split_player_weights(w: Array, p: Array, limit: int = 4, floor: float = 0.01
 
 
 def player() -> Spec:
-    """1.7 m worker in a shirt and dungarees. The dungarees are a light grey region recoloured per player."""
-    mats = {
-        "skin": Mat("#e8b896", "#e3b08e", 0.3, "skin", 0.02),
-        "hair": Mat("#4b3426", "#3f2b1f", 0.35, "fur", 0.06),
-        "shirt": Mat("#efe6d3", None, 0.15, "cloth", 0.03),
-        "outfit": Mat("#c8c8c8", None, 0.18, "cloth", 0.04),
-        "boot": Mat("#6b4a33", "#62432e", 0.35, "leather", 0.05),
-        "sole": Mat("#2f2722", None, 0.25, "smooth", 0.02),
-        "glove": Mat("#b98b5c", None, 0.3, "leather", 0.04),
-        "belt": Mat("#4b3426", None, 0.35, "leather", 0.03),
-        "brass": Mat("#d2a95a", None, 0.6, "smooth", 0.02, metal=0.8),
-        "ink": Mat("#3a2820", None, 0.3, "smooth", 0.0),
-        "blush": Mat("#e59b86", None, 0.3, "skin", 0.02),
-    }
-    P: list[Prim] = []
-    P += [
-        ellipsoid((0, 0.0, 0.94), (0.178, 0.125, 0.12), "outfit", bone="Hips"),
-        cone((0, 0.0, 1.0), (0, 0.0, 1.17), 0.158, 0.166, "outfit", k=0.04, bone="Spine"),
-        ellipsoid((0, 0.008, 1.26), (0.2, 0.13, 0.162), "shirt", k=0.05, bone="Chest"),
-        cone((0, 0.0, 1.35), (0, 0.0, 1.47), 0.055, 0.052, "skin", k=0.02, bone="Neck"),
-        ellipsoid((0, -0.005, 1.566), (0.111, 0.119, 0.132), "skin", k=0.03, bone="Head"),
-        ellipsoid((0, -0.035, 1.5), (0.08, 0.08, 0.058), "skin", k=0.04, bone="Head"),
-        ellipsoid((0, -0.122, 1.553), (0.017, 0.022, 0.024), "skin", k=0.012, bone="Head"),
-        ellipsoid((0.112, 0.0, 1.56), (0.02, 0.03, 0.038), "skin", k=0.012, bone="Head"),
-        ellipsoid((-0.112, 0.0, 1.56), (0.02, 0.03, 0.038), "skin", k=0.012, bone="Head"),
-        # Hair: a cap over the skull, fringe clumps and a soft tuft at the crown.
-        ellipsoid((0, 0.02, 1.618), (0.123, 0.13, 0.108), "hair", k=0.012, bone="Head"),
-        ellipsoid((0, 0.045, 1.555), (0.117, 0.105, 0.11), "hair", k=0.015, bone="Head"),
-        ellipsoid((-0.045, -0.095, 1.662), (0.06, 0.038, 0.032), "hair", r=rot(-20, 0, 15), k=0.01, bone="Head"),
-        ellipsoid((0.04, -0.1, 1.656), (0.055, 0.035, 0.03), "hair", r=rot(-20, 0, -20), k=0.01, bone="Head"),
-        ellipsoid((0.0, 0.0, 1.715), (0.045, 0.055, 0.022), "hair", r=rot(-25, 0, 0), k=0.01, bone="Head"),
-        # Collar, belt with a buckle, and a pouch on the right hip.
-        torus((0, 0.0, 1.39), 0.075, 0.017, "shirt", r=rot(-8, 0, 0), k=0.01, bone="Chest"),
-        torus((0, 0.0, 1.0), 0.165, 0.021, "belt", k=0.006, bone="Hips"),
-        rbox((0, -0.166, 1.0), (0.022, 0.009, 0.018), 0.004, "brass", k=0.002, bone="Hips"),
-        rbox((-0.16, -0.035, 0.94), (0.038, 0.032, 0.052), 0.013, "belt", r=rot(0, 0, -25), k=0.006, bone="Hips"),
-    ]
-    for side, s in (("Left", 1), ("Right", -1)):
-        P += [
-            ellipsoid((s * 0.17, 0.0, 1.385), (0.078, 0.078, 0.074), "shirt", k=0.04, bone=f"{side}UpperArm"),
-            cone((s * 0.19, 0, 1.4), (s * 0.43, 0, 1.4), 0.064, 0.054, "shirt", k=0.03, bone=f"{side}UpperArm"),
-            torus((s * 0.42, 0, 1.4), 0.056, 0.015, "shirt", r=rot(0, 90, 0), k=0.008, bone=f"{side}UpperArm"),
-            cone((s * 0.455, 0, 1.4), (s * 0.7, 0, 1.4), 0.051, 0.042, "skin", k=0.02, bone=f"{side}LowerArm"),
-            ellipsoid((s * 0.77, -0.004, 1.396), (0.068, 0.038, 0.052), "glove", k=0.018, bone=f"{side}Hand"),
-            torus((s * 0.712, 0, 1.4), 0.046, 0.013, "glove", r=rot(0, 90, 0), k=0.01, bone=f"{side}Hand"),
-            cone((s * 0.735, -0.045, 1.39), (s * 0.785, -0.072, 1.39), 0.02, 0.016, "glove", k=0.012, bone=f"{side}Hand"),
-            ellipsoid((s * 0.1, 0.0, 0.84), (0.105, 0.108, 0.13), "outfit", k=0.05, bone=f"{side}UpperLeg"),
-            cone((s * 0.098, 0, 0.82), (s * 0.098, 0, 0.5), 0.096, 0.075, "outfit", k=0.03, bone=f"{side}UpperLeg"),
-            cone((s * 0.098, 0, 0.49), (s * 0.098, 0.004, 0.2), 0.073, 0.064, "outfit", k=0.02, bone=f"{side}LowerLeg"),
-            torus((s * 0.098, 0.004, 0.205), 0.068, 0.016, "outfit", k=0.008, bone=f"{side}LowerLeg"),
-            cone((s * 0.098, 0.004, 0.2), (s * 0.098, 0.004, 0.09), 0.064, 0.064, "boot", k=0.01, bone=f"{side}LowerLeg"),
-            rbox((s * 0.1, -0.035, 0.058), (0.064, 0.125, 0.058), 0.044, "boot", k=0.02, bone=f"{side}Foot"),
-            rbox((s * 0.1, -0.035, 0.012), (0.068, 0.132, 0.012), 0.008, "sole", k=0.004, bone=f"{side}Foot"),
-        ]
-    # Bib and straps of the dungarees are painted over the shirt, with brass buttons on the bib corners.
-    paints = [
-        Paint(both(lambda p, n, noise: 1.0 - smoothstep(0.125, 0.135, np.abs(p[:, 0])), below(1.31, 0.004),
-                   lambda p, n, noise: (p[:, 1] < -0.02).astype(float), above(1.05, 0.01)), "outfit"),
-        Paint(both(lambda p, n, noise: (p[:, 1] > 0.02).astype(float), below(1.22, 0.004),
-                   lambda p, n, noise: 1.0 - smoothstep(0.14, 0.15, np.abs(p[:, 0]))), "outfit"),
-        Paint(mirrored(lambda s: both(
-            lambda p, n, noise: 1.0 - smoothstep(0.024, 0.03, np.abs(p[:, 0] - s * 0.1)),
-            above(1.2, 0.004), below(1.43, 0.01))), "outfit"),
-        Paint(mirrored(lambda s: in_ellipsoid((s * 0.105, -0.13, 1.3), (0.014, 0.014, 0.014), 0.003)), "brass"),
-        Paint(mirrored(lambda s: both(
-            in_ellipsoid((s * 0.048, -0.105, 1.618), (0.028, 0.02, 0.0065), 0.003, rot(0, s * 10, 0)),
-            facing((0, -1, 0), 0.2, 0.5))), "hair"),
-        Paint(smile(0, 1.493, 0.019, 18.0, 0.005), "ink"),
-        Paint(mirrored(lambda s: in_ellipsoid((s * 0.066, -0.095, 1.522), (0.026, 0.02, 0.017), 0.006)), "blush"),
-    ]
-    eyes = [Eye(s * 0.042, 1.57, 0.031, 0.04, depth=0.009, bone="Head") for s in (1, -1)]
-    return Spec("player", 1.73, P, mats, paints, eyes, faces=13000, texture=2048, voxel=0.0055, own_soft=0.004,
-                template="humanoid", note="1.70 m Humanoid; dungarees recoloured per player (PLAYER_OUTFITS)")
+    from .player_shapes import player as make  # it builds on the primitives above
+    return make()
 
 
 PIECES: dict[str, Callable[[], Spec]] = {**CREATURES, "player": player}
@@ -902,6 +862,13 @@ def surface(spec: Spec, p: Array, n: Array, seed: int) -> dict[str, Array]:
         target = np.zeros(len(names))
         target[names.index(paint.mat)] = 1.0
         role = role * (1 - m) + target * m
+    # Moss ends in tufts, not in a haze.
+    for i, name in enumerate(names):
+        if spec.mats[name].detail == "moss" and role[:, i].any():
+            before = role[:, i].copy()
+            after = smoothstep(0.38, 0.62, before + 0.32 * noise.fbm(p * 75.0 + 12.0, 2) * (1 - np.abs(2 * before - 1)) * 2)
+            role *= ((1 - after) / np.maximum(1 - before, 1e-6))[:, None]
+            role[:, i] = after
     color = np.zeros((len(p), 3))
     gloss = np.zeros(len(p))
     metal = np.zeros(len(p))
@@ -925,12 +892,13 @@ def surface(spec: Spec, p: Array, n: Array, seed: int) -> dict[str, Array]:
     # Slightly darker toward the ground, like dust and bounce shadow, so the shapes read in flat light.
     ground = smoothstep(0.0, 0.35 * spec.height, p[:, 2])
     color *= (0.86 + 0.14 * ground)[:, None]
+    outfit = role[:, names.index("outfit")] if "outfit" in names else np.zeros(len(p))
     return {"color": np.clip(color, 0, 1), "gloss": np.clip(gloss, 0, 1), "metal": np.clip(metal, 0, 1),
-            "detail": detail}
+            "detail": detail, "outfit": outfit}
 
 
 # Mid-scale relief (m) per detail kind, added along the normal of the high mesh.
-def relief(spec: Spec, p: Array, detail: Array, seed: int) -> Array:
+def relief(spec: Spec, p: Array, detail: Array, seed: int, normal: Array | None = None) -> Array:
     noise = Noise(seed + 101)
     k = {name: detail[:, i] for i, name in enumerate(DETAIL_KINDS)}
     out = np.zeros(len(p))
@@ -950,6 +918,8 @@ def relief(spec: Spec, p: Array, detail: Array, seed: int) -> Array:
         out += k["cloth"] * 0.0006 * noise.fbm(p * 70.0, 2)
     if k["leather"].any():
         out += k["leather"] * 0.0008 * noise.fbm(p * 50.0, 3)
+    if spec.folds and (k["cloth"].any() or k["leather"].any()):
+        out += (k["cloth"] + 0.5 * k["leather"]) * spec.folds(p, sdf_normal(spec, p) if normal is None else normal, noise)
     return out
 
 

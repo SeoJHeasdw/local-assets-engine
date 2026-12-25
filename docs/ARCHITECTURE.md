@@ -156,7 +156,7 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `image-to-3d` | `imagePath`(절대 경로), `uploadId`, 또는 `source: {jobId, assetId}`, 3D 입력, `removeBackground` | 배경 제거 켬 |
 | `repair-mesh` | `source: {jobId, assetId}`(완료된 이전 KDTree 메시) | 원본의 시드·해상도·면 수·크기 유지 |
 | `refine-mesh` | `source: {jobId, assetId}`(감축 전 원본이 있는 완료된 메시), 3D 출력 설정 | 원래 시드·형상 해상도, 현재 품질 기본값 |
-| `game-asset` | `source: {jobId, assetId}`(완료된 품질본 메시), `targetFaces` 100~200,000, `textureSize` 512·1024·2048·4096, `ao`, `sizeMeters` 0.01~1,000(가장 긴 변), `upright`, `name`(영문 소문자·숫자·`_`, 40자 이하) | `presets.json`의 `mesh.gameAsset`(3,000, 1024, AO 켬, `asset`), 크기는 품질본의 `sizeMeters`, 세우지 않음 |
+| `game-asset` | `source: {jobId, assetId}`(완료된 품질본 메시), `targetFaces` 100~200,000, `textureSize` 512·1024·2048·4096, `ao`, `lods` 1~3, `flatten`, `matchInput`, `sizeMeters` 0.01~1,000(가장 긴 변), `upright`, `name`(영문 소문자·숫자·`_`, 40자 이하) | `presets.json`의 `mesh.gameAsset`(3,000, 1024, AO 켬, 1단계, 형상·색 그대로, `asset`), 크기는 품질본의 `sizeMeters`, 세우지 않음 |
 | `building-kit` | `name`(영문 소문자·숫자·`_`, 24자 이하), `pieces`(아래 부품 중 고름), `seed`, `atlasWidth` 1024·2048·4096, `cellMeters`, `storyMeters`, `wallThickness`, `referenceImage`(검수판용 경로) | `presets.json`의 `buildingKit`(`wood`, 10종 전부, 7, 2048, 4m, 3m, 0.25m) |
 | `terrain-texture` | `preset`(필수, `terrain.presets`), `name`, `layer`(질감 스캔 id), `roughness` [낮음, 높음], `patch` `{scan, coverage 0.02~0.9, noiseMeters, roughness}` 또는 null, `tileMeters` 0.25~32, `size` 1024·2048·4096, `seed`, `patchMeters`, `flatten` 0~1, `flattenMeters`, `grade` `{hueShift, saturation, value, maxSaturation}` | 프리셋 값, 2048, 시드 1, 조각 0.5m, 얼룩 0.5·0.6m |
 | `scan-mesh` | `scan`(필수, 모델 스캔 id), `heightMeters`(필수, 땅 위 높이) 0.02~50, `widthMeters`(가장 긴 가로), `bury` 0~0.6, `yaw`, `saturation` 0~2, `value` 0.5~1.5, `name` | 바닥 5% 자름, 돌리지 않음, 색 그대로 |
@@ -275,8 +275,10 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `mesh.parts_merged` (`warn`) | 원본에서 떨어져 있던 의미 있는 부품(면적 0.2%·200면 이상) 둘 이상이 재구성의 같은 바깥 면에 대응한다. 좁은 틈이 메워졌을 수 있다 | `merged`, `source`, `reconstructed` |
 | `mesh.game_shape_error` (`warn`) | `game-asset`의 저면 메시와 품질본의 보이는 면 사이 95% 표면 거리가 가장 긴 변의 2%를 넘었다 | `p95Meters`, `p95Relative` |
 | `mesh.game_geometry_lost` (`warn`) | 품질본에서 보이던 면 표본의 0.1% 이상이 게임용에서 메워지거나 사라졌다(홈·틈·얇은 부분) | `lostFraction`, `lostMaxMeters` |
+| `mesh.game_colour_unmatched` (`warn`) | `matchInput`을 켰지만 품질본과 입력 그림의 실루엣이 85%보다 적게 겹쳐 색을 그대로 두었다 | `silhouetteIoU` |
 | `mesh.game_bake_misses` (`warn`) | UV가 덮는 텍셀의 1%보다 많은 곳에서 굽기 광선이 품질본에 닿지 않았다(`game/bake-misses.png`) | `missFraction` |
-| `mesh.inward_normals` (`warn`) | `creature-kit`에서 노멀맵이 메시 안쪽을 향하는 표면이 0.1%를 넘었다(굽기 광선이 맞은편 표면에 닿음) | `share` |
+| `mesh.inward_normals` (`warn`) | `creature-kit`에서 노멀맵이 메시 안쪽을 향하는 표면이 0.1%를 넘었다(텍셀이 엉뚱한 표면으로 옮겨졌거나 기복이 너무 가파름) | `share` |
+| `mesh.camp_triangles` (`warn`) | `camp-kit` 부품의 LOD0(빛나는 곳·잎·열매 포함)이 maxmax 가구 예산 2,000 삼각형을 넘었다 | `triangles`, `budget` |
 | `mesh.game_export_mismatch` (`fail`) | 내보낸 GLB·FBX를 다시 불러오니 면 수·크기·텍스처 수가 굽은 결과와 다르다 | `problems` |
 | `mesh.scan_stretched` (`warn`) | 스캔 원본의 높이:폭을 맞추느라 가로를 20%보다 더 늘리거나 줄였다 | `stretchXY` |
 | `mesh.tree_budget` (`warn`) | 나무가 `trees.budget`을 벗어났다: LOD0 삼각형, LOD0 줄기·가지 삼각형, LOD1·2 비율(±0.05), 그루터기 삼각형 | `outside`, `budget` |
@@ -322,7 +324,9 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `inspect` | `python -m local_assets_engine.tools.mesh_inspect` | 실제 GLB의 네 측면·위·아래 렌더 |
 | `review` | `python -m local_assets_engine.tools.mesh_review` | 입력 실루엣에 맞춘 시점(누끼가 없으면 고정 3/4)의 점토·무조명 색·왼쪽/오른쪽 조명 렌더 → `review.png`·`review.json` |
 | `distance` | `python -m local_assets_engine.tools.mesh_review --distance 256,96,48` | 품질본·게임용을 화면 속 물체 높이가 정확히 그 픽셀이 되게 렌더해 확대 → `distance.png` |
+| `flatten` | `python -m local_assets_engine.tools.flatten` | `flatten`일 때만. 판의 굴곡을 뺀 정점 위치를 뒤 두 단계에 넘긴다 |
 | `game-reduce` | `python -m local_assets_engine.tools.game_bake reduce` | 복셀 바깥 껍데기 → Collapse 감축 → 날카로운 모서리 → Smart UV·패킹 → 보이는 면 표면 거리 |
+| `colour-match` | `python -m local_assets_engine.tools.colour_match` | `matchInput`일 때만. 입력 시점의 무조명 렌더와 입력 그림을 겹쳐 색 표를 만든다 |
 | `game-bake` | `python -m local_assets_engine.tools.game_bake bake` | Cycles(가능하면 Metal) 맵별 굽기 → 머티리얼 → GLB·FBX·PNG |
 | `compare` | `python -m local_assets_engine.tools.game_bake compare` | 품질본·게임용 렌더를 나란히 붙인다 |
 | `terrain-tile` | `python -m local_assets_engine.tools.terrain_tile --spec terrain/spec.json` | `@@progress` JSON 줄(스캔 불러오기·조각 줄·색 보정·저장) |
@@ -445,6 +449,10 @@ UV 경계의 동일 위치 정점은 검사할 때만 합친다. 검사는 경�
 점들의 주축으로 가장 긴 축을 세로(+Z)로 세우고 넓은 끝을 위로, 가장 얇은 축을 Y로 둔다(입력 사진에서 보이던 면은 −Y,
 GLB +Z). 사진처럼 비스듬히 누운 도구·무기에 쓴다. 세운 뒤에도 바닥 가운데가 원점이다.
 
+0. `flatten`을 켜면 품질본에서 평평해야 할 판의 굴곡을 먼저 편다. Pixal3D는 판자를 저폴리 메시처럼 몇 개의 큰
+   삼각면이 1 m당 5~15 mm씩 드나드는 형상으로 만든다(시드를 바꾸면 무늬만 달라진다). 큰 평면마다 높이 지도를 만들어 단차에서 판을
+   나누고, 판마다 자기 평면에서 천천히 벗어난 만큼만 뺀다. 판 사이 단차·볼트·모서리는 옆 판을 따라 움직이고, 휘어진 면은 두 번 굽은
+   식으로 설명되면 건드리지 않는다. 품질본 파일은 그대로다. 옮긴 거리는 `stats.flatten`에 있다.
 1. 품질본은 겉면 안쪽에 또 한 겹이 있는 얇은 이중 껍질이라 그대로 줄이면 두 겹이 서로 뚫는다. 그래서 먼저 바깥 껍데기를
    만든다. 가장 긴 변을 192칸(`--voxels`)으로 나눈 복셀에 표면을 찍고, 바깥에서 닿지 않는 곳을 채운다. 바닥 아래를 벽으로
    쳐서 땅을 향한 구멍도 채운다(`--seal-ground`). 큰 삼각형도 반 칸보다 촘촘하게 찍는다. 채운 뒤 한 칸 깎아
@@ -469,10 +477,14 @@ GLB +Z). 사진처럼 비스듬히 누운 도구·무기에 쓴다. 세운 뒤�
    끝까지 채운다. 그다음 노멀맵에서 AO가 0.45 아래이고 탄젠트 z가 0.8 아래인 텍셀을 둘이 낮을수록 더 저면 노멀(0,0,1)
    쪽으로 섞고(smoothstep), 모든 텍셀의 z를 0.3 이상(저면 대비 72.5° 이내)으로 둔다. 광선이 닿은 텍셀 중 바뀐
    비율은 `bake.softenedNormalFraction`이다.
+   `matchInput`을 켜면 굽기 전에 `colour-match`가 품질본을 입력 그림의 시점에서 조명 없이 렌더해 그림과 겹치고, 같은 자리의 색 비율을
+   재질 색(Lab)마다 따로 배운 17³ 표(`game/colour-table.npy`)로 색 맵을 고친다. 생성 모델은 나무 같은 재질을 그림보다 1.5배쯤 어둡게,
+   쇠는 거의 그대로 추정해서 한 배율로는 맞지 않는다. 실루엣이 85%보다 적게 겹치면 고치지 않고 알린다. 전후 차이는 `stats.colour`에 있다.
 5. 저면 메시에 맵을 연결해 `SM_<name>.glb`(AO는 glTF occlusion)와 `SM_<name>.fbx`(미터·Y-up, PNG는 옆에 둔다)를 쓴다.
    `T_<name>_metallicsmoothness.png`는 Unity URP Lit용으로 R에 금속성, G에 AO(끄면 1), A에 1−거칠기를 담는다. G는
-   Occlusion Map 슬롯이 읽는 채널이라 같은 텍스처를 Metallic Map과 Occlusion Map에 함께 쓸 수 있다. 쓴 GLB·FBX를 빈 장면에
-   다시 불러와 면 수·크기·텍스처 수를 비교해 `bake.exportCheck`에 남긴다.
+   Occlusion Map 슬롯이 읽는 채널이라 같은 텍스처를 Metallic Map과 Occlusion Map에 함께 쓸 수 있다. `lods`가 2 이상이면 FBX에
+   `SM_<name>_LOD0`·`_LOD1`…을 함께 넣는다. 단계마다 앞 단계 면의 40%로 줄이고 UV를 지켜 같은 맵을 쓰며, 면 수와 LOD0과의 거리를
+   `bake.lods`에 남긴다. GLB에는 LOD0만 있다. 쓴 GLB·FBX를 빈 장면에 다시 불러와 면 수·크기·텍스처 수를 비교해 `bake.exportCheck`에 남긴다.
    좌표: 품질본의 피벗·축을 그대로 쓰고 바닥이 원점 높이다. GLB는 glTF 좌표(+Y 위)다. 엔진의 FBX는 모두 Unity 기본
    가져오기(Bake Axis Conversion 끔)를 기준으로 하며, 이때 Unity 좌표 = GLB (−x, y, z) = Blender (−X, Z, −Y)다. 켜면 Blender
    FBX가 Y축으로 반 바퀴 더 돈다(Unity 6000.7.0f1 측정, 2026-12-12). glTFast 같은 GLB 직접 가져오기는 측정하지 않았다. 엔진은 무엇이 앞인지
@@ -499,20 +511,49 @@ GLB +Z). 사진처럼 비스듬히 누운 도구·무기에 쓴다. 세운 뒤�
 `recipes/creature_kit.py`가 `pieces`(크리처 8종과 `player`의 비어 있지 않은 부분집합)와 `seed`를 검증한다.
 `tools/creature_shapes.py`(numpy만, Blender 없이 테스트)가 종마다 SDF 부품·재질 역할·칠·눈을 정의하고,
 `tools/creature_build.py`가 같은 단일 생성 차선의 측정 프로세스 안에서 Blender로 만든다:
-고해상 마칭 큐브 메시(재질 역할 색·매끄러움·금속성·세부 정점색, 중간 크기 기복) → 감축·UV → Cycles 굽기
-(색·매끄러움·금속성은 방출, 노멀은 접선 공간, AO) → 몸 칸 0, 눈 칸 1, 발광 칸 2로 합치기 → LOD1(45%).
+표면 근처만 촘촘히 재는 격자(`sparse_grid`)의 마칭 큐브 메시(중간 크기 기복) → 감축·UV → AO만 Cycles로 굽기 → 맵 그리기 →
+몸 칸 0, 발광 칸 1(플레이어는 눈 칸 1)로 합치기 → LOD1(45%).
+크리처의 눈은 몸과 따로 표정마다 메시 하나다: `SM_creature_<id>_eyes_open`·`_shut`·`_happy`·`_hurt`. 두 LOD가 같이 쓰고, 재질은
+두 칸짜리 `T_creature_eyes.png`(왼쪽 눈동자, 오른쪽 반짝임)다. 선으로 그린 눈은 얼굴 표면에 광선을 쏘아 붙인다. 눈이 감길 수 있으므로
+AO를 구울 때 눈을 숨긴다. GLB에는 LOD0과 뜬 눈만 있고, 표정은 `expressions.png`로 본다.
+맵은 `tools/creature_texels.py`(numpy만)가 게임 메시의 텍셀마다 그린다. 텍셀을 SDF 표면으로 옮겨 그 자리의 역할·색을 읽고,
+털은 3차원 노이즈를 결 방향으로 번지게 해 가닥을, 깃털은 몸 중심 둘레의 줄로 겹친 깃을, 이끼·돌·연기·천·가죽은 역할별 무늬를 만든다.
+높이의 기울기를 게임이 보간하는 접선 틀(mikktspace)로 풀어 노멀을 쓴다. 색을 정점에 두면 세부가 점토 격자(3~5 mm)보다
+고울 수 없어서 텍셀에서 그린다. `Spec`의 `flow`가 결 방향, `coat`가 가닥 크기, `folds`가 천 주름, `marks`가 솔기·바늘땀·주머니다.
+플레이어 형상은 `tools/player_shapes.py`에 있다. 오른손은 게임이 도구 자루를 놓는 선(x −0.77, z 1.40, Y 방향)을 감아 쥔다.
+어깨는 팔 가중치가 x 0.115~0.235에서 서서히 넘어간다(`soften_shoulders`).
 맵은 maxmax 계약 `T_<이름>_basecolor`·`_normal`(OpenGL)·`_metallicsmoothness`(R 금속, G AO, A 매끄러움)다.
 플레이어는 Unity Humanoid 이름의 T자세 뼈대 22개에 SDF 부품별 거리로 가중치를 주고 `Idle`·`Walk`·`Run`·`Swing`·
 `CrouchIdle`·`CrouchWalk`와 이름순 첫 테이크 `0_TPose`를 굽는다(Unity는 첫 테이크로 기본 자세를 정한다).
 Unity 자동 매핑은 가중치 없는 뼈를 건너뛰고, 가슴 뼈가 하나면 Chest·UpperChest를 같은 관절에 놓아 둘 다 버린다.
 그래서 가슴 뼈는 `Chest`·`UpperChest` 둘이고, 부품이 없는 `UpperChest`·어깨·발가락은 부모 가중치의 일부를 받는다
 (`split_player_weights`: 정점당 4개 이하, 부모와 자식이 함께 움직이는 지금 테이크의 변형은 그대로).
-작업복은 회색 영역 마스크로 색 맵 4장(`T_player_<a~d>_basecolor`)을 만든다. 크리처는 Blender −Y를 보고 만들어
+작업복은 회색으로 둔 색 맵 한 장(`T_player_basecolor`, A가 물들일 자리)과 색마다 4×4 맵 `T_player_tint_<a~d>`(곱할 색의 절반)로
+나온다. URP Lit의 디테일 칸(`_DetailMask` A, `_DetailAlbedoMap` ×2)에 그대로 맞아 게임이 셰이더를 더 만들지 않는다. 크리처는 Blender −Y를 보고 만들어
 Unity 기본 가져오기에서 +Z가 앞이다(눈 위치로 확인). 원점은 바닥 가운데다. 산출물은
 `creatures/<id>/`의 FBX·GLB·PNG·`preview.png`·`piece.json`·`piece.blend`와 `creatures.json`·`lineup*.png`이다.
-굽기 광선은 저면 메시에서 가장 긴 변의 0.5%만 띄워 쏜다(`CAGE`). 더 띄우면 다리 사이 같은 좁은 틈에서 광선이
-맞은편 표면을 지나 출발해 노멀이 안쪽을 향한다. `piece.json`의 `inwardNormalShare`가 그런 표면의 비율이다.
+AO 굽기 광선은 저면 메시에서 키의 0.5%만 띄워 쏜다(`CAGE`). 더 띄우면 다리 사이 같은 좁은 틈에서 광선이
+맞은편 표면을 지나 출발한다. 노멀맵이 메시 안쪽을 향하는 표면은 없어야 하며, `piece.json`의 `inwardNormalShare`가 그런 표면의 비율이다.
 삼각형이 maxmax 예산(크리처 3천~8천, 플레이어 1만~1.5만)을 벗어나면 findings로 알린다.
+
+### maxmax 야영 키트 (`camp-kit`)
+
+`recipes/camp_kit.py`가 `pieces`(21종의 비어 있지 않은 부분집합)·`seed`·`atlasSize`를 검증하고 측정 단계 `camp-build` 하나를 돌린다.
+형상은 numpy만 쓰는 `tools/camp_craft.py`(가구·꾸미기·덤불 15종과 크리처가 드는 도끼·곡괭이·망치·통나무, 나무 벽의 문짝), `camp_leaf.py`(잔가지 잎 아틀라스와 카드), `camp_stone.py`(돌벽),
+재질 역할은 `camp_maps.py`가 소유한다. 나무·돌은 `buildingKit`·바위와 같은 고정 CC0 스캔을 쓰고 나머지는 그린다.
+`tools/camp_build.py`는 어디서도 보이지 않는 면을 지우고(면마다 광선 220개) 색·노멀·거칠기·금속성·AO를 아틀라스 한 장에 굽는다.
+UV는 `tools/uv_charts.py`가 검사한다. Smart UV는 겹쳐 보이는 두 면(팔과 몸통, 엄니와 주둥이)을 한 섬에 포개 같은 텍셀을 쓰게 하므로
+`separate_charts`가 포개진 면을 새 섬으로 떼고(`creature-kit`·`game-asset`도 같다), 패킹 뒤 겹친 텍셀이 남으면 다시 놓는다.
+UV 섬 사이는 굽기 여백 0으로 두고 끝에 한 번만 넓힌다(부품마다 넓히면 이웃 섬을 덮는다).
+- 크기·충돌 자리는 게임의 임시 모양(`IslandSceneBuilder`)을 따른다. 구조 벽 길이 4.25 m, 높이 3 m, 두께 0.45 m다.
+- 메시 이름이 쓰임을 정한다: `_LOD0`·`_LOD1` 몸, `_glow` 스스로 빛나는 곳(게임이 꺼진 등의 발광 렌더러를 숨긴다),
+  `_leaves`·`_leaves_LOD1` 잎 카드(알파로 자르기, 양면), `_berries` 따면 숨기는 열매.
+- 크리처 도구(`work_axe`·`work_pick`·`work_hammer`)는 자루 끝이 원점이고 0.11 m 위(`camp_craft.HOLD`)를 쥔다. 날은 앞(+Z)이다.
+- LOD1은 700 삼각형 이상 부품만 42%로 줄인다. 잎은 카드를 하나 걸러 남기고 1.4배로 키운다.
+- 돌벽은 높이 필드에서 만들고 자기 아틀라스(`T_camp_stone_*`)를 쓴다. 앞뒤 면의 돌이 모서리를 돌아 끝면과 이어지고,
+  돌 배열이 4 m마다 되풀이되어 나란히 선 벽이 겹치는 0.25 m에서 같은 돌을 보인다.
+좌표·FBX 축 계약은 `building-kit`과 같다(작업 축 X 오른쪽, Y 앞, Z 위; FBX에 Z축 반 바퀴). 산출물은 `camp/`의 FBX·GLB·맵·
+`preview_<부품>.png`·`review.png`·`camp.json`·`camp.blend`이다.
 
 ### 수공예 야시장 키트 (`market-kit`)
 

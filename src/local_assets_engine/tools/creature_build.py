@@ -1,10 +1,11 @@
-"""Creature kit stage: SDF shapes (creature_shapes) -> high mesh -> game mesh, baked maps, FBX.
+"""Creature kit stage: SDF shapes (creature_shapes) -> clay mesh -> game mesh, maps drawn per texel (creature_texels), FBX.
 
 Blender +Z up, the creature faces -Y. Unity's default FBX import (Bake Axis Conversion off) reads it as
 Unity (x, y, z) = Blender (-x, z, -y), so in Unity the creature faces +Z, its pivot is the bottom centre and
 the root has identity rotation. Bake Axis Conversion would add a half turn about Y.
 Body textures follow the game's map contract: T_<name>_basecolor (sRGB), _normal (OpenGL),
-_metallicsmoothness (R metallic, G AO, A smoothness). Material slots: 0 Body, 1 Eye, 2 Glow.
+_metallicsmoothness (R metallic, G AO, A smoothness). Creatures: slots 0 Body, 1 Glow, and the eyes apart, one mesh per
+expression (SM_<name>_eyes_open/_shut/_happy/_hurt) on the two-tone T_creature_eyes. The player: slots 0 Body, 1 Eye.
 The player is a Humanoid-named skeleton with Idle/Walk/Run/Swing/CrouchIdle/CrouchWalk takes.
 """
 from __future__ import annotations
@@ -22,13 +23,16 @@ from PIL import Image
 from skimage.measure import marching_cubes
 
 from . import progress_line
-from .creature_shapes import (DETAIL_KINDS, PIECES, PLAYER_BONES, PLAYER_OUTFITS, Spec, hex_color, raycast_front,
-                              relief, sample_grid, sdf_normal, split_player_weights, srgb_to_linear, surface)
+from .creature_shapes import (PIECES, PLAYER_BONES, PLAYER_OUTFITS, Spec, hex_color, raycast_front, relief,
+                              soften_shoulders, split_player_weights, srgb_to_linear)
+from .creature_texels import local_surface, on_surface, paint_maps, sparse_grid, texels
+from .uv_charts import separate_charts
 
-SLOTS = ("Body", "Eye", "Glow")
+EXPRESSIONS = ("open", "shut", "happy", "hurt")
+EYE_TONES = ("#1d1716", "#ffffff")   # left and right half of T_creature_eyes: the eye and its catchlight
 FPS = 30
-# Bake rays start this far outside the game mesh, as a share of the height. The high surface lies within 0.4% of it;
-# from 1.5% (2.6 cm on the player) rays started beyond the other leg and baked its outside, a normal facing inward.
+# Occlusion rays start this far outside the game mesh, as a share of the height. The clay lies within 0.4% of it;
+# from 1.5% (2.6 cm on the player) rays started beyond the other leg and took its outside.
 CAGE = 0.005
 
 
@@ -81,15 +85,11 @@ def verts_of(obj) -> np.ndarray:
     return co.reshape(-1, 3)
 
 
-def set_point_color(obj, name: str, rgb: np.ndarray) -> None:
-    attr = obj.data.color_attributes.get(name) or obj.data.color_attributes.new(name, "FLOAT_COLOR", "POINT")
-    rgba = np.ones((len(rgb), 4))
-    rgba[:, :3] = rgb
-    attr.data.foreach_set("color", rgba.ravel())
+def ellipsoid_mesh(name, center, axes, radii, segments=16, rings=8, front=False):
+    """UV-sphere ellipsoid with semi-axes radii along the given unit axes (columns: right, up, out).
 
-
-def ellipsoid_mesh(name, center, axes, radii, segments=16, rings=8):
-    """UV-sphere ellipsoid with semi-axes radii along the given unit axes (columns: right, up, out)."""
+    ``front``: leave out the half that is sunk into the skin.
+    """
     verts, faces = [], []
     verts.append((0, 0, -1))
     for i in range(1, rings):
@@ -109,6 +109,11 @@ def ellipsoid_mesh(name, center, axes, radii, segments=16, rings=8):
     last = 1 + (rings - 2) * segments
     for j in range(segments):
         faces.append((last + j, last + (j + 1) % segments, top))
+    if front:
+        faces = [f for f in faces if max(verts[i][2] for i in f) > -0.2]
+        kept = sorted({i for f in faces for i in f})
+        index = {old: new for new, old in enumerate(kept)}
+        verts, faces = [verts[i] for i in kept], [tuple(index[i] for i in f) for f in faces]
     local = np.array(verts) * np.asarray(radii)
     world = np.asarray(center) + local @ np.asarray(axes).T
     return mesh_object(name, world, faces)
@@ -161,7 +166,7 @@ def eye_parts(spec: Spec):
         depth = eye.depth or 0.35 * eye.w
         center = p - n * depth * 0.45
         axes = np.stack([right, up, n], axis=1)
-        eyes.append((ellipsoid_mesh(f"eye{k}", center, axes, (eye.w / 2, eye.h / 2, depth)), eye))
+        eyes.append((ellipsoid_mesh(f"eye{k}", center, axes, (eye.w / 2, eye.h / 2, depth), 18, 10, front=True), eye))
         if not eye.glint:
             continue
         # Catchlights keep one light direction (upper left as seen from the front) on both eyes.
@@ -175,58 +180,103 @@ def eye_parts(spec: Spec):
             out = depth * math.sqrt(max(1 - s, 0.05))
             c = center + r_axis * du + u_axis * dv + n * (out - depth * 0.08)
             g_axes = np.stack([r_axis, u_axis, n], axis=1)
-            glints.append((ellipsoid_mesh(f"glint{k}", c, g_axes, (eye.w * size * 0.5, eye.w * size * 0.55, depth * 0.2), 10, 6), eye))
+            glints.append((ellipsoid_mesh(f"glint{k}", c, g_axes, (eye.w * size * 0.5, eye.w * size * 0.55, depth * 0.2), 8, 5, front=True), eye))
     return eyes, glints
 
 
+def eye_line(expression: str, side: float, steps: int = 11) -> np.ndarray:
+    """(across, up) points of a drawn eye in half eye sizes: ``shut`` hangs down, ``happy`` arches, ``hurt`` is > or <.
+
+    ``side`` is +1 for the eye on the creature's left (+X): the hurt eye points to the nose.
+    """
+    t = np.linspace(-1, 1, steps)
+    if expression == "shut":
+        return np.stack([1.1 * t, 0.42 * t ** 2 - 0.3], axis=1)
+    if expression == "happy":
+        return np.stack([1.1 * t, 0.42 - 0.85 * t ** 2], axis=1)
+    return np.stack([side * (1.7 * np.abs(t) - 0.85), 0.72 * t], axis=1)
+
+
+def line_eye(spec: Spec, eye, expression: str, name: str, sides: int = 6):
+    """A dark line lying on the face where the eye was: a tube with pointed ends."""
+    p, _, right, up = eye_frame(spec, eye)
+    line = eye_line(expression, 1.0 if eye.x >= 0 else -1.0)
+    thick = 0.105 * max(eye.w, eye.h)
+    points, outs = [], []
+    for u, v in line:
+        at = p + right * u * eye.w / 2 + up * v * eye.h / 2
+        spot, n = raycast_front(spec, at[0], at[2])
+        points.append(spot)
+        outs.append(n)
+    points, outs = np.array(points), np.array(outs)
+    along = np.gradient(points, axis=0)
+    along /= np.linalg.norm(along, axis=1, keepdims=True)
+    across = np.cross(outs, along)
+    across /= np.linalg.norm(across, axis=1, keepdims=True)
+    ends = np.linspace(-1, 1, len(line))
+    radius = thick * (0.35 + 0.65 * np.sqrt(1 - ends ** 2))
+    angle = 2 * np.pi * np.arange(sides) / sides
+    # Flatter than wide, with its middle a little above the skin so the coarser game mesh cannot swallow it.
+    ring = (across[:, None] * np.cos(angle)[None, :, None] + outs[:, None] * 0.6 * np.sin(angle)[None, :, None]) * radius[:, None, None]
+    verts = (points[:, None] + outs[:, None] * thick * 0.2 + ring).reshape(-1, 3)
+    faces = []
+    for i in range(len(line) - 1):
+        for j in range(sides):
+            k = (j + 1) % sides
+            faces.append((i * sides + j, i * sides + k, (i + 1) * sides + k, (i + 1) * sides + j))
+    faces += [tuple(range(sides))[::-1], tuple(range((len(line) - 1) * sides, len(line) * sides))]
+    obj = mesh_object(name, verts, faces)
+    me = obj.data
+    if sum((f.center - Vector(points.mean(axis=0))).dot(f.normal) * f.area for f in me.polygons) < 0:
+        me.flip_normals()
+    return obj
+
+
+def paint_tone(obj, tone: int) -> None:
+    """All of the mesh on one half of the two-tone eye texture."""
+    layer = obj.data.uv_layers.active or obj.data.uv_layers.new(name="UVMap")
+    layer.data.foreach_set("uv", np.tile([0.25 + 0.5 * tone, 0.5], len(obj.data.loops)).astype(np.float32))
+
+
+def expression_meshes(spec: Spec, eyes, glints, name: str, material) -> dict:
+    """One mesh per expression, the open eyes with their catchlights."""
+    made = {}
+    for expression in EXPRESSIONS:
+        if expression == "open":
+            parts = [e for e, _ in eyes]
+        else:
+            parts = [line_eye(spec, eye, expression, f"{expression}{k}") for k, eye in enumerate(spec.eyes)]
+        for part in parts:
+            paint_tone(part, 0)
+        if expression == "open":
+            for glint, _ in glints:
+                paint_tone(glint, 1)
+                parts.append(glint)
+        obj = join(parts, f"SM_{name}_eyes_{expression}")
+        obj.data.materials.clear()
+        obj.data.materials.append(material)
+        obj.data.polygons.foreach_set("material_index", np.zeros(len(obj.data.polygons), dtype=np.int32))
+        made[expression] = obj
+    return made
+
+
+def write_eye_tones(folder: Path) -> str:
+    image = Image.new("RGB", (8, 4), EYE_TONES[0])
+    image.paste(EYE_TONES[1], (4, 0, 8, 4))
+    image.save(folder / "T_creature_eyes.png")
+    return "T_creature_eyes.png"
+
+
 def high_mesh(spec: Spec, seed: int):
-    voxel = spec.voxel or spec.height / 230
-    field, origin, h = sample_grid(spec, voxel)
+    """The clay: the distance surface with its mid-scale relief. Colours and fine detail are drawn per texel later."""
+    field, origin, h = sparse_grid(spec, spec.voxel or spec.height / 330)
     verts, faces, _, _ = marching_cubes(field, level=0.0, spacing=(h, h, h), allow_degenerate=False)
     verts = verts + origin
     # marching_cubes winds faces so their normals follow the field's gradient: outward for an SDF.
-    n = sdf_normal(spec, verts)
-    attrs = surface(spec, verts, n, seed)
-    verts = verts + n * relief(spec, verts, attrs["detail"], seed)[:, None]
-    obj = mesh_object(f"{spec.name}_high", verts, faces)
-    set_point_color(obj, "Col", attrs["color"])
-    set_point_color(obj, "Gloss", np.repeat(attrs["gloss"][:, None], 3, axis=1))
-    set_point_color(obj, "Metal", np.repeat(attrs["metal"][:, None], 3, axis=1))
-    d = attrs["detail"]
-    k = {name: d[:, i] for i, name in enumerate(DETAIL_KINDS)}
-    fine = np.stack([k["fur"] + k["feather"] * 0.6 + k["skin"] * 0.15,
-                     k["moss"] + k["stone"] + k["smoke"] * 0.5 + k["vine"] + k["leather"] * 0.5,
-                     k["cloth"]], axis=1)
-    set_point_color(obj, "Fine", np.clip(fine, 0, 1))
-    if spec.name == "player":
-        set_point_color(obj, "Outfit", np.repeat(role_weight(spec, verts, n, seed, "outfit")[:, None], 3, axis=1))
-    return obj, attrs
-
-
-def role_weight(spec: Spec, p, n, seed, role):
-    """Weight of one material role after painting (player outfit mask)."""
-    from .creature_shapes import Noise, ownership
-    noise = Noise(seed)
-    w, owners = ownership(spec, p)
-    out = np.zeros(len(p))
-    for j, prim in enumerate(owners):
-        if prim.mat == role:
-            out += w[:, j]
-    for paint in spec.paints:
-        m = np.clip(paint.mask(p, n, noise), 0, 1)
-        out = out * (1 - m) + (1.0 if paint.mat == role else 0.0) * m
-    return out
-
-
-def glint_attrs(objs):
-    for obj, _ in objs:
-        count = len(obj.data.vertices)
-        set_point_color(obj, "Col", np.ones((count, 3)))
-        set_point_color(obj, "Gloss", np.full((count, 3), 0.85))
-        set_point_color(obj, "Metal", np.zeros((count, 3)))
-        set_point_color(obj, "Fine", np.zeros((count, 3)))
-        if obj.data.color_attributes.get("Outfit") is None:
-            set_point_color(obj, "Outfit", np.zeros((count, 3)))
+    verts, n = on_surface(spec, verts, h)
+    detail = local_surface(spec, verts, n, seed)["detail"]
+    verts = verts + n * relief(spec, verts, detail, seed, n)[:, None]
+    return mesh_object(f"{spec.name}_high", verts, faces)
 
 
 def decimate_to(obj, faces: int) -> None:
@@ -241,117 +291,70 @@ def unwrap(obj) -> None:
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.uv.smart_project(angle_limit=math.radians(62), island_margin=0.004, area_weight=0.0)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    separate_charts(obj)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.uv.pack_islands(rotate=True, margin=0.004)
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
 # ---------------------------------------------------------------- baking
 
-def source_material():
-    """High-mesh material: emission from a chosen attribute, or a bumped BSDF for the normal pass."""
-    mat = bpy.data.materials.new("BakeSource")
-    nt = mat.node_tree
-    nodes, links = nt.nodes, nt.links
-    nodes.clear()
-    out = nodes.new("ShaderNodeOutputMaterial")
-    emit = nodes.new("ShaderNodeEmission")
-    attr = nodes.new("ShaderNodeAttribute")
-    attr.attribute_type = "GEOMETRY"
-    bsdf = nodes.new("ShaderNodeBsdfPrincipled")
-    fine = nodes.new("ShaderNodeAttribute")
-    fine.attribute_name = "Fine"
-    sep = nodes.new("ShaderNodeSeparateColor")
-    links.new(fine.outputs["Color"], sep.inputs["Color"])
-    coords = nodes.new("ShaderNodeTexCoord")
-    total = None
-    # Fur strokes (stretched noise), coarse grain (moss, stone, smoke), and a fine cloth weave.
-    for channel, scale, stretch, amount in (("Red", 170.0, (1.0, 1.0, 0.35), 1.0), ("Green", 85.0, (1, 1, 1), 1.2),
-                                            ("Blue", 320.0, (1, 1, 1), 0.5)):
-        mapping = nodes.new("ShaderNodeMapping")
-        mapping.inputs["Scale"].default_value = stretch
-        links.new(coords.outputs["Object"], mapping.inputs["Vector"])
-        tex = nodes.new("ShaderNodeTexNoise")
-        tex.inputs["Scale"].default_value = scale
-        tex.inputs["Detail"].default_value = 5.0
-        links.new(mapping.outputs["Vector"], tex.inputs["Vector"])
-        mul = nodes.new("ShaderNodeMath")
-        mul.operation = "MULTIPLY"
-        links.new(tex.outputs["Fac"], mul.inputs[0])
-        links.new(sep.outputs[channel], mul.inputs[1])
-        scaled = nodes.new("ShaderNodeMath")
-        scaled.operation = "MULTIPLY"
-        scaled.inputs[1].default_value = amount
-        links.new(mul.outputs[0], scaled.inputs[0])
-        if total is None:
-            total = scaled
-        else:
-            add = nodes.new("ShaderNodeMath")
-            add.operation = "ADD"
-            links.new(total.outputs[0], add.inputs[0])
-            links.new(scaled.outputs[0], add.inputs[1])
-            total = add
-    bump = nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.55
-    bump.inputs["Distance"].default_value = 0.0012
-    links.new(total.outputs[0], bump.inputs["Height"])
-    links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
-    links.new(attr.outputs["Color"], emit.inputs["Color"])
-    return mat, {"out": out, "emit": emit, "attr": attr, "bsdf": bsdf}
-
-
-def bake_target(obj, size: int):
+def bake_occlusion(spec: Spec, high, low, size: int) -> np.ndarray:
+    """Occlusion of the clay on the game mesh's UVs, top row first."""
+    scene = bpy.context.scene
     mat = bpy.data.materials.new("BakeTarget")
-    obj.data.materials.clear()
-    obj.data.materials.append(mat)
+    low.data.materials.clear()
+    low.data.materials.append(mat)
     tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
     mat.node_tree.nodes.active = tex
-    return tex
-
-
-def bake_maps(spec: Spec, high, low, folder: Path, stem: str, outfit: bool) -> dict[str, np.ndarray]:
-    scene = bpy.context.scene
-    size = spec.texture
-    src, n = source_material()
     high.data.materials.clear()
-    high.data.materials.append(src)
-    tex = bake_target(low, size)
-    span = spec.height
-    common = dict(use_selected_to_active=True, cage_extrusion=CAGE * span, max_ray_distance=0.05 * span,
-                  margin=max(8, size // 64), use_clear=True)
-    results = {}
+    high.data.materials.append(bpy.data.materials.new("BakeSource"))
+    image = bpy.data.images.new("ao", size, size, alpha=False, float_buffer=False)
+    image.colorspace_settings.name = "Non-Color"
+    tex.image = image
+    scene.cycles.samples = 96
+    scene.world.light_settings.distance = 0.22 * spec.height
+    activate(low, high)
+    bpy.ops.object.bake(type="AO", use_selected_to_active=True, cage_extrusion=CAGE * spec.height, max_ray_distance=0.05 * spec.height,
+                        margin=max(8, size // 64), use_clear=True)
+    px = np.empty(size * size * 4, dtype=np.float32)
+    image.pixels.foreach_get(px)
+    return px.reshape(size, size, 4)[::-1, :, 0].copy()
 
-    def bake(key, kind, colorspace, attribute=None, samples=1):
-        image = bpy.data.images.new(f"{stem}_{key}", size, size, alpha=False, float_buffer=False)
-        image.colorspace_settings.name = colorspace
-        tex.image = image
-        nt = src.node_tree
-        for link in list(n["out"].inputs["Surface"].links):
-            nt.links.remove(link)
-        if attribute:
-            n["attr"].attribute_name = attribute
-            nt.links.new(n["emit"].outputs["Emission"], n["out"].inputs["Surface"])
-        else:
-            nt.links.new(n["bsdf"].outputs["BSDF"], n["out"].inputs["Surface"])
-        scene.cycles.samples = samples
-        activate(low, high)
-        if kind == "NORMAL":
-            bpy.ops.object.bake(type="NORMAL", normal_space="TANGENT", **common)
-        else:
-            bpy.ops.object.bake(type=kind, **common)
-        px = np.empty(size * size * 4, dtype=np.float32)
-        image.pixels.foreach_get(px)
-        results[key] = px.reshape(size, size, 4)[::-1].copy()
-        print(progress_line(0, 0, f"{spec.name} {key}"), flush=True)
 
-    bake("color", "EMIT", "sRGB", "Col")
-    bake("gloss", "EMIT", "Non-Color", "Gloss")
-    bake("metal", "EMIT", "Non-Color", "Metal")
-    if outfit:
-        bake("outfit", "EMIT", "Non-Color", "Outfit")
-    bake("normal", "NORMAL", "Non-Color")
-    scene.world.light_settings.distance = 0.22 * span
-    bake("ao", "AO", "Non-Color", samples=96)
-    return results
+def corner_data(obj) -> tuple[np.ndarray, dict[str, np.ndarray], np.ndarray]:
+    """UVs, (position, normal, tangent, bitangent) of every triangle corner as the game's shader gets them, and the face of each triangle."""
+    me = obj.data
+    me.calc_loop_triangles()
+    me.calc_tangents(uvmap=me.uv_layers.active.name)
+    count = len(me.loop_triangles)
+    loops, face = np.empty(count * 3, dtype=np.int32), np.empty(count, dtype=np.int32)
+    me.loop_triangles.foreach_get("loops", loops)
+    me.loop_triangles.foreach_get("polygon_index", face)
+
+    def read(key, width, kind=np.float32):
+        data = np.empty(len(me.loops) * width, dtype=kind)
+        me.loops.foreach_get(key, data)
+        return data.reshape(-1, width)[loops].reshape(count, 3, width).astype(float)
+    normal, tangent, sign = read("normal", 3), read("tangent", 3), read("bitangent_sign", 1)
+    vertex = np.empty(len(me.loops), dtype=np.int32)
+    me.loops.foreach_get("vertex_index", vertex)
+    corners = {"p": verts_of(obj)[vertex[loops]].reshape(count, 3, 3), "n": normal, "t": tangent, "b": np.cross(normal, tangent) * sign}
+    return triangle_uvs(obj)[0].astype(float), corners, face
+
+
+def make_maps(spec: Spec, high, low, body_faces: int, seed: int) -> dict[str, np.ndarray]:
+    size = spec.texture
+    ao = bake_occlusion(spec, high, low, size)
+    print(progress_line(0, 0, f"{spec.name} 가림"), flush=True)
+    uv, corners, face = corner_data(low)
+    tx = texels(uv, corners, size)
+    maps = paint_maps(spec, tx, seed, face[tx.face] >= body_faces, ao[tx.at[:, 0], tx.at[:, 1]])
+    maps["color"] = linear_to_srgb(maps["color"])
+    print(progress_line(0, 0, f"{spec.name} 질감"), flush=True)
+    return maps
 
 
 def save_png(path: Path, rgb: np.ndarray, alpha: np.ndarray | None = None) -> None:
@@ -393,7 +396,16 @@ def linear_to_srgb(c):
     return np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(c, 1 / 2.4) - 0.055)
 
 
+def tint_of(hexcode: str) -> np.ndarray:
+    """What the grey cloth (#c8c8c8) is multiplied by to become ``hexcode``, linear."""
+    return hex_color(hexcode) / srgb_to_linear(np.array([0xC8 / 255] * 3))
+
+
 def write_maps(maps, folder: Path, name: str, outfits: dict[str, str] | None) -> dict[str, str]:
+    """``outfits``: the cloth stays grey in one colour map whose alpha says where to tint, plus a tiny tint map per colour.
+
+    They fit URP Lit's detail inputs: colour x lerp(1, 2 x detail albedo, detail mask alpha), so a tint is stored halved.
+    """
     ao = maps["ao"][..., 0]
     color = maps["color"][..., :3]
     # A little occlusion in the colour keeps creases readable under direct sun (URP AO only darkens ambient).
@@ -402,12 +414,14 @@ def write_maps(maps, folder: Path, name: str, outfits: dict[str, str] | None) ->
     if outfits:
         lin = srgb_to_linear(color) * shade
         mask = maps["outfit"][..., 0:1]
-        gray = srgb_to_linear(np.array([0xC8 / 255] * 3))
+        files["basecolor"] = f"T_{name}_basecolor.png"
+        save_png(folder / files["basecolor"], linear_to_srgb(lin), mask[..., 0])
         for key, hexcode in outfits.items():
-            tint = hex_color(hexcode) / gray
-            out = linear_to_srgb(lin * (1 - mask + mask * tint))
-            files[f"basecolor_{key}"] = f"T_{name}_{key}_basecolor.png"
-            save_png(folder / files[f"basecolor_{key}"], out)
+            files[f"tint_{key}"] = f"T_{name}_tint_{key}.png"
+            save_png(folder / files[f"tint_{key}"], np.broadcast_to(linear_to_srgb(tint_of(hexcode) / 2), (4, 4, 3)))
+        # Only for the GLB and the review renders, which know no tint.
+        files["previewcolor"] = "preview_basecolor.png"
+        save_png(folder / files["previewcolor"], linear_to_srgb(lin * (1 - mask + mask * tint_of(next(iter(outfits.values()))))))
     else:
         files["basecolor"] = f"T_{name}_basecolor.png"
         save_png(folder / files["basecolor"], color * shade)
@@ -462,12 +476,22 @@ def flat_material(name, color_hex, roughness=0.15, emission=None, strength=0.0):
     return mat
 
 
-def slot_materials(spec: Spec, folder: Path, files: dict, name: str, base_key="basecolor"):
-    body = preview_material("Body", folder, files, base_key)
+def eye_material(spec: Spec, tones: Path | None) -> bpy.types.Material:
     if spec.template == "floater":
-        eye = flat_material("Eye", "#ffe3a0", 0.4, "#ffd580", 6.0)
-    else:
-        eye = flat_material("Eye", "#1d1716", 0.12)
+        return flat_material("Eye", "#ffe3a0", 0.4, "#ffd580", 6.0)
+    eye = flat_material("Eye", EYE_TONES[0], 0.12)
+    if tones:
+        tree = eye.node_tree
+        node = tree.nodes.new("ShaderNodeTexImage")
+        node.image = bpy.data.images.load(str(tones), check_existing=True)
+        node.interpolation = "Closest"
+        tree.links.new(node.outputs["Color"], tree.nodes.get("Principled BSDF").inputs["Base Color"])
+    return eye
+
+
+def slot_materials(spec: Spec, folder: Path, files: dict, base_key="basecolor", tones: Path | None = None):
+    body = preview_material("Body", folder, files, base_key)
+    eye = eye_material(spec, tones)
     glow = flat_material("Glow", "#f2f7a8", 0.4, "#e9ff7a", 5.0)
     return {"Body": body, "Eye": eye, "Glow": glow}
 
@@ -483,38 +507,45 @@ def assign_slots(obj, slot_of_face: np.ndarray, mats: dict, used: list[str]) -> 
 
 def build_piece(spec: Spec, out: Path, seed: int) -> dict:
     reset()
-    name = "player" if spec.name == "player" else f"creature_{spec.name}"
+    player = spec.name == "player"
+    name = "player" if player else f"creature_{spec.name}"
     folder = out / spec.name
     folder.mkdir(parents=True, exist_ok=True)
 
-    high, _ = high_mesh(spec, seed)
+    high = high_mesh(spec, seed)
     eyes, glints = eye_parts(spec)
-    glint_attrs(glints)
     blobs = [(ellipsoid_mesh(f"blob{i}", b.c, np.eye(3), b.radii, 20, 10), b) for i, b in enumerate(spec.blobs)]
 
     low = duplicate(high, f"{spec.name}_low")
     decimate_to(low, spec.faces)
-    high_glints = [duplicate(g, g.name + "_hi") for g, _ in glints]
-    if high_glints:
-        high = join([high, *high_glints], high.name)
-    if glints:
+    clay_faces = len(low.data.polygons)
+    if player and glints:
+        # The player's catchlights are part of its body; creatures keep them with their eyes, which change.
+        high = join([high, *[duplicate(g, g.name + "_hi") for g, _ in glints]], high.name)
         low = join([low, *[g for g, _ in glints]], low.name)
     unwrap(low)
 
-    outfit = spec.name == "player"
-    maps = bake_maps(spec, high, low, folder, name, outfit)
+    if not player:
+        # A creature's eyes close: their shadow must not be baked into the face behind them.
+        for part, _ in (*eyes, *glints):
+            part.hide_render = True
+    maps = make_maps(spec, high, low, clay_faces, seed)
+    for part, _ in eyes:
+        part.hide_render = False
     inward = inward_normal_share(maps["normal"], *triangle_uvs(low))
-    files = write_maps(maps, folder, name, PLAYER_OUTFITS if outfit else None)
-    base_key = "basecolor_a" if outfit else "basecolor"
-    mats = slot_materials(spec, folder, files, name, base_key)
+    files = write_maps(maps, folder, name, PLAYER_OUTFITS if player else None)
+    if not player:
+        files["eyes"] = write_eye_tones(folder)
+    mats = slot_materials(spec, folder, files, "previewcolor" if player else "basecolor", None if player else folder / files["eyes"])
 
-    # Body faces first, then eyes and glowing blobs, each in its own slot.
+    # Body faces first, then the player's eyes or the glowing blobs, each in their own slot.
     body_faces = len(low.data.polygons)
-    parts = [low] + [e for e, _ in eyes] + [b for b, _ in blobs]
-    slots = [0] * 1 + [1] * len(eyes) + [2] * len(blobs)
+    extras = [(e, eye.bone) for e, eye in eyes] if player else [(b, blob.bone) for b, blob in blobs]
+    parts = [low] + [part for part, _ in extras]
+    slots = [0] + [1] * len(extras)
     counts = [len(p.data.polygons) for p in parts]
-    bones = [""] + [e.bone for _, e in eyes] + [b.bone for _, b in blobs]
-    used = ["Body", "Eye"] + (["Glow"] if blobs else [])
+    bones = [""] + [bone for _, bone in extras]
+    used = ["Body"] + ([("Eye" if player else "Glow")] if extras else [])
     face_slots = np.concatenate([np.full(c, s) for c, s in zip(counts, slots)])
     # Remember which vertices belong to which part (the player needs this for skinning).
     part_vertex = np.concatenate([np.full(len(p.data.vertices), i) for i, p in enumerate(parts)])
@@ -523,10 +554,13 @@ def build_piece(spec: Spec, out: Path, seed: int) -> dict:
 
     for attr in list(final.data.color_attributes):
         final.data.color_attributes.remove(attr)
-    if spec.name != "player":
+    faces_shown = {}
+    if not player:
+        faces_shown = expression_meshes(spec, eyes, glints, name, mats["Eye"])
         # Pivot at the bottom centre. The player's soles already sit on z = 0 and its bones assume so.
         lift = verts_of(final)[:, 2].min()
-        final.data.transform(Matrix.Translation((0, 0, -lift)))
+        for obj in (final, *faces_shown.values()):
+            obj.data.transform(Matrix.Translation((0, 0, -lift)))
 
     lod1 = duplicate(final, final.name.replace("LOD0", "LOD1"))
     body_ratio = 0.45
@@ -535,7 +569,9 @@ def build_piece(spec: Spec, out: Path, seed: int) -> dict:
     apply_modifier(lod1, mod)
 
     result = {"name": name, "template": spec.template, "note": spec.note, "heightTarget": spec.height,
-              "lod0Triangles": triangles(final), "lod1Triangles": triangles(lod1), "bodyFaces": body_faces,
+              "lod0Triangles": triangles(final) + (triangles(faces_shown["open"]) if faces_shown else 0),
+              "lod1Triangles": triangles(lod1) + (triangles(faces_shown["open"]) if faces_shown else 0), "bodyFaces": body_faces,
+              "expressions": {key: triangles(obj) for key, obj in faces_shown.items()},
               "texture": spec.texture, "slots": used, "inwardNormalShare": round(inward, 6), "files": files}
     bpy.data.objects.remove(high, do_unlink=True)
 
@@ -549,17 +585,23 @@ def build_piece(spec: Spec, out: Path, seed: int) -> dict:
         result["outfits"] = PLAYER_OUTFITS
         stem = f"SK_{name}"
     else:
-        objects = [final, lod1]
+        objects = [final, lod1, *faces_shown.values()]
         stem = f"SM_{name}"
 
     lod1.hide_render = True
     if spec.name == "player":
         rest_pose(objects[0])
-    result.update(export(objects, folder, stem, rigged=spec.name == "player"))
+    result.update(export(objects, folder, stem, rigged=player,
+                         shown=None if player else [final, faces_shown["open"]]))
     result["files"]["fbx"] = f"{stem}.fbx"
     result["files"]["glb"] = f"{stem}.glb"
     result["files"]["preview"] = "preview.png"
-    render_piece(spec, [final], folder / "preview.png", rig=objects[0] if spec.name == "player" else None)
+    for key, obj in faces_shown.items():
+        obj.hide_render = key != "open"
+    render_piece(spec, [final] + ([faces_shown["open"]] if faces_shown else []), folder / "preview.png")
+    if faces_shown:
+        render_expressions(spec, faces_shown, folder / "expressions.png")
+        result["files"]["expressions"] = "expressions.png"
     if spec.name == "player":
         render_poses(objects[0], final, folder / "poses.png")
         result["files"]["poses"] = "poses.png"
@@ -611,7 +653,7 @@ def skin(spec: Spec, obj, rig, part_vertex, part_bones) -> None:
     top /= top.sum(axis=1, keepdims=True)
     w = np.zeros_like(w)
     np.put_along_axis(w, order, top, axis=1)
-    w = split_player_weights(w, p, limit=4, floor=0.01)
+    w = split_player_weights(soften_shoulders(w, p), p, limit=4, floor=0.01)
     groups = {name: obj.vertex_groups.new(name=name) for name in bones}
     for vi, bi in zip(*np.nonzero(w > 0.01)):
         groups[bones[bi]].add([int(vi)], float(w[vi, bi]), "REPLACE")
@@ -834,7 +876,8 @@ def unity_bounds(objects) -> dict:
     return {"min": [float(-mx[0]), float(mn[2]), float(-mx[1])], "max": [float(-mn[0]), float(mx[2]), float(-mn[1])]}
 
 
-def export(objects, folder: Path, stem: str, rigged: bool) -> dict:
+def export(objects, folder: Path, stem: str, rigged: bool, shown=None) -> dict:
+    """The FBX holds every object; the GLB, which only the app's viewer reads, just ``shown``."""
     activate(objects[0], *objects[1:])
     bounds = unity_bounds(objects)
     if rigged:
@@ -851,6 +894,8 @@ def export(objects, folder: Path, stem: str, rigged: bool) -> dict:
                                  add_leaf_bones=False, axis_forward="-Z", axis_up="Y", apply_unit_scale=True,
                                  apply_scale_options="FBX_SCALE_UNITS", bake_space_transform=True,
                                  mesh_smooth_type="FACE", use_tspace=True, bake_anim=False)
+    if shown:
+        activate(shown[0], *shown[1:])
     bpy.ops.export_scene.gltf(filepath=str(folder / f"{stem}.glb"), export_format="GLB", use_selection=True,
                               export_yup=True, export_animations=rigged)
     return {"boundsUnity": bounds}
@@ -896,7 +941,29 @@ def render(scene, path: Path, width=512, height=512) -> None:
     bpy.ops.render.render(write_still=True)
 
 
-def render_piece(spec: Spec, objects, path: Path, rig=None) -> None:
+def render_expressions(spec: Spec, faces: dict, path: Path) -> None:
+    """The face from the front and from the side with every expression."""
+    scene = bpy.context.scene
+    studio(scene)
+    points = [raycast_front(spec, eye.x, eye.z)[0] for eye in spec.eyes]
+    target = np.mean(points, axis=0) + [0, 0, float(verts_of(faces["open"])[:, 2].mean()) - np.mean([p[2] for p in points])]
+    sheet = Image.new("RGB", (400 * len(faces), 800))
+    for column, key in enumerate(faces):
+        for other, obj in faces.items():
+            obj.hide_render = other != key
+        for row, yaw in enumerate((0, -40)):
+            cam = camera(scene, target, spec.height * 1.5, yaw, 6, 50)
+            shot = path.with_name("_face.png")
+            render(scene, shot, 400, 400)
+            sheet.paste(Image.open(shot).convert("RGB"), (400 * column, 400 * row))
+            shot.unlink()
+            bpy.data.objects.remove(cam, do_unlink=True)
+    for key, obj in faces.items():
+        obj.hide_render = key != "open"
+    sheet.save(path)
+
+
+def render_piece(spec: Spec, objects, path: Path) -> None:
     scene = bpy.context.scene
     studio(scene)
     h = spec.height
@@ -971,7 +1038,7 @@ def lineup(out: Path, results: dict) -> Path:
     for name, info in results.items():
         stem = info["name"]
         with bpy.data.libraries.load(str(out / name / "piece.blend")) as (src, dst):
-            dst.objects = [n for n in src.objects if n.endswith("LOD0") or n == "Rig"]
+            dst.objects = [n for n in src.objects if n.endswith(("LOD0", "_eyes_open")) or n == "Rig"]
         objs = [o for o in dst.objects if o is not None]
         for o in objs:
             scene.collection.objects.link(o)

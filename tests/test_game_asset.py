@@ -8,6 +8,8 @@ from local_assets_engine.jobs import JobStore
 from local_assets_engine.presets import PresetError, load_presets
 from local_assets_engine.recipes.game_asset import GAME_ASSET, prepare
 from local_assets_engine.runner import Runner
+from local_assets_engine.tools import colour_match
+from local_assets_engine.tools.flatten import flatten
 
 
 def master_job(tmp_path, *, variant="master"):
@@ -122,7 +124,8 @@ def test_a_game_size_scales_the_same_bake_without_a_new_master(tmp_path):
     store, _source_id, request = master_job(tmp_path)
     runner = Runner(store, recipes={GAME_ASSET.id: GAME_ASSET})
     job = runner.run_job(runner.create("game-asset", {
-        **request, "targetFaces": 300, "textureSize": 512, "name": "big_ball", "sizeMeters": 1.5})["id"])
+        **request, "targetFaces": 300, "textureSize": 512, "name": "big_ball", "sizeMeters": 1.5, "lods": 3,
+        "flatten": True})["id"])
     assert job["state"] == "done", job["error"]
     meta = job["assets"][0]["meta"]
     bake = meta["stats"]["bake"]
@@ -132,6 +135,68 @@ def test_a_game_size_scales_the_same_bake_without_a_new_master(tmp_path):
     assert max(bake["exportCheck"]["glb"]["dimensionsMeters"]) == pytest.approx(1.5, abs=0.02)
     assert bake["exportCheck"]["problems"] == [] and bake["missFraction"] < 0.01
     assert abs(meta["stats"]["bottomOffsetMeters"]) < 0.001
+    # A ball has no boards to iron.
+    assert meta["stats"]["flatten"]["movedMaxMeters"] == 0
+    # The FBX holds three levels that read the same maps, each with about 40% of the one before; the GLB only the first.
+    faces = [level["triangles"] for level in bake["lods"]]
+    assert faces[0] == meta["stats"]["triangles"] == bake["exportCheck"]["glb"]["triangles"]
+    assert sum(faces) == bake["exportCheck"]["fbx"]["triangles"]
+    assert faces[1] == pytest.approx(faces[0] * 0.4, abs=4) and faces[2] == pytest.approx(faces[0] * 0.16, abs=4)
+    assert 0 < bake["lods"][1]["p95Meters"] < bake["lods"][2]["p95Meters"] < 0.3
+
+
+def ball_picture(gains, size=400):
+    """The striped ball seen from the side, every stripe's light multiplied by its own gain, on a clear ground."""
+    y, x = np.mgrid[size - 1:-1:-1, 0:size] / (size - 1) * 2 - 1
+    inside = x ** 2 + y ** 2 < 0.96
+    stripe = (((0.5 - np.arcsin(np.clip(y / 0.98, -1, 1)) / np.pi) * 256).astype(int) // 32) % 2
+    colours = np.array([(200, 40, 30), (30, 60, 200)]) / 255
+    light = colour_match.linear(colours) * np.array(gains)[:, None]
+    picture = np.zeros((size, size, 4))
+    picture[inside, :3] = colour_match.encoded(light)[stripe[inside]]
+    picture[inside, 3] = 1
+    return Image.fromarray((picture * 255).round().astype(np.uint8))
+
+
+def test_each_material_gets_its_own_colour_correction():
+    # Red is guessed too dark, blue is right: only red may change.
+    table, report = colour_match.match(ball_picture((1, 1)), ball_picture((1.6, 1)))
+    assert report["before"]["lightness"] < -2 and abs(report["after"]["lightness"]) < 0.6
+    red, blue = colour_match.corrected(np.array([[200, 40, 30], [30, 60, 200]]) / 255, table)
+    assert colour_match.linear(red)[0] / colour_match.linear(np.array(200 / 255)) == pytest.approx(1.6, abs=0.12)
+    assert np.abs(blue - np.array([30, 60, 200]) / 255).max() < 0.02
+    same, _ = colour_match.match(ball_picture((1, 1)), ball_picture((1, 1)))
+    assert np.abs(same - 1).max() < 0.02
+
+
+def test_match_input_corrects_the_baked_map_or_says_why_not(tmp_path):
+    store, source_id, request = master_job(tmp_path)
+    with pytest.raises(PresetError, match="matchInput"):
+        prepare({**request, "matchInput": True}, load_presets(), store)
+    picture = store.job_dir(source_id) / "mesh" / "input.png"
+    # Blender reads the fixture with its stripes across Y, so from +X they run from left to right.
+    ball_picture((1.6, 1)).rotate(90).save(picture)
+    # The generator knew its camera.
+    store.update(source_id, lambda j: j["assets"][0]["meta"].update(upright={"matrix": [[0, -1, 0], [1, 0, 0], [0, 0, 1]]}))
+    params, _ = prepare({**request, "matchInput": True}, load_presets(), store)
+    assert params["inputView"] == (90.0, 0.0)
+    runner = Runner(store, recipes={GAME_ASSET.id: GAME_ASSET})
+    run = lambda name: runner.run_job(runner.create("game-asset", {
+        **request, "targetFaces": 300, "textureSize": 512, "ao": False, "matchInput": True, "name": name})["id"])
+    job = run("matched")
+    assert job["state"] == "done", job["error"]
+    colour = job["assets"][0]["meta"]["stats"]["colour"]
+    assert colour["applied"] and abs(colour["after"]["lightness"]) < 1 < -colour["before"]["lightness"]
+    with Image.open(store.job_dir(job["id"]) / "game" / "T_matched_basecolor.png") as image:
+        pixels = np.asarray(image.convert("RGB"), dtype=float)
+    red = np.median(pixels[pixels[..., 0] > pixels[..., 2]], axis=0)
+    assert red[0] > 235
+    # A picture of something else is not used.
+    Image.fromarray(np.pad(np.full((40, 300, 4), 255, dtype=np.uint8), ((180, 180), (50, 50), (0, 0)))).save(picture)
+    job = run("unmatched")
+    assert job["state"] == "done", job["error"]
+    assert job["assets"][0]["meta"]["stats"]["colour"]["applied"] is False
+    assert "mesh.game_colour_unmatched" in [f["code"] for f in job["findings"]]
 
 
 def test_outer_hull_is_closed_consistently_wound_and_fills_a_ground_opening():
@@ -272,3 +337,37 @@ def test_a_groove_the_hull_filled_counts_as_lost_shape_not_hidden(tmp_path):
     assert error["lostFraction"] >= 0.001 and error["lostMaxMeters"] > 0.02, error
     # Deeper down they see nothing, but the unfiltered distance still shows the whole 30 cm the hull filled.
     assert error["unfiltered"]["maxMeters"] > 0.25, error
+
+
+def dented_board(steps=300):
+    """A 1 m plate whose upper half is a second plank 12 mm further out; facets up to 9 mm lean in and out of both."""
+    x, z = np.meshgrid(np.linspace(0, 1, steps), np.linspace(0, 1, steps))
+    plank = np.where(z > 0.5, 0.012, 0.0)
+    dent = 0.009 * np.maximum(0, 1 - np.abs(x - 0.4) / 0.2 - np.abs(z - 0.25) / 0.2) - 0.007 * np.maximum(0, 1 - np.abs(x - 0.6) / 0.25 - np.abs(z - 0.8) / 0.15)
+    grain = 0.0006 * np.sin(z * 400)
+    k = np.arange(steps * steps).reshape(steps, steps)
+    a, b, c, d = (q.ravel() for q in (k[:-1, :-1], k[:-1, 1:], k[1:, 1:], k[1:, :-1]))
+    faces = np.concatenate([np.stack([a, c, b], axis=1), np.stack([a, d, c], axis=1)])
+    return np.stack([x, plank + dent + grain, z], axis=-1).reshape(-1, 3), faces, (plank + grain).ravel()
+
+
+def test_flatten_irons_boards_but_keeps_their_step_and_grain():
+    verts, faces, wanted = dented_board()
+    out, report = flatten(verts, faces)
+    assert report["boards"] in (2, 3)   # the ledge between them may count
+    inside = (np.abs(verts[:, 2] - 0.5) > 0.03) & (np.abs(verts[:, 0] - 0.5) < 0.47) & (np.abs(verts[:, 2] - 0.5) < 0.47)
+    before, after = np.abs(verts[:, 1] - wanted)[inside], np.abs(out[:, 1] - wanted)[inside]
+    assert before.max() > 0.008 and after.max() < 0.004 and np.percentile(after, 95) < 0.0005
+    low, high = out[inside & (verts[:, 2] < 0.5), 1], out[inside & (verts[:, 2] > 0.5), 1]
+    assert high.mean() - low.mean() == pytest.approx(0.012, abs=0.001)
+    assert np.std(low) > 0.0003   # the grain is still there
+
+
+def test_flatten_leaves_curved_surfaces_alone():
+    a, z = np.meshgrid(np.linspace(0, 2 * np.pi, 160), np.linspace(0, 1, 80))
+    verts = np.stack([0.35 * np.cos(a), 0.35 * np.sin(a), z], axis=-1).reshape(-1, 3)
+    k = np.arange(verts.shape[0]).reshape(80, 160)
+    p, q, r, t = (x.ravel() for x in (k[:-1, :-1], k[:-1, 1:], k[1:, 1:], k[1:, :-1]))
+    faces = np.concatenate([np.stack([p, q, r], axis=1), np.stack([p, r, t], axis=1)])
+    out, report = flatten(verts, faces)
+    assert report["boards"] == 0 and np.abs(out - verts).max() == 0

@@ -15,7 +15,8 @@ from typing import Any, Callable
 
 from ..presets import CAMERA_PARTS, default_mesh_model_id, image_models, mesh_models, video_models
 from ..uploads import ID_PATTERN as UPLOAD_ID
-from . import building_kit, creature_kit, edit_asset, game_asset, image, market_kit, previz, scan_mesh, selftest, terrain_texture, tree, video
+from . import (building_kit, camp_kit, creature_kit, edit_asset, game_asset, image, market_kit, previz, scan_mesh, selftest,
+               terrain_texture, tree, video)
 from .base import MAX_SEED
 
 Schema = dict[str, Any]
@@ -200,6 +201,9 @@ def _game_asset(presets: dict[str, Any]) -> Schema:
         "targetFaces": _integer(game_asset.MIN_FACES, game_asset.MAX_FACES, defaults["targetFaces"], "게임용 삼각형 예산"),
         "textureSize": _choice(defaults["textureSizes"], defaults["textureSize"], "구운 맵의 한 변 픽셀"),
         "ao": _boolean(defaults["ao"], "앰비언트 오클루전 맵을 함께 굽는다"),
+        "lods": _integer(1, game_asset.MAX_LODS, defaults["lods"], "FBX에 넣을 단계 수(원래 메시 포함). 단계마다 삼각형 40%, 같은 맵을 쓴다"),
+        "flatten": _boolean(defaults["flatten"], "평평해야 할 판의 굴곡을 편다(상자·가구처럼 판으로 된 것). 단차와 둥근 면은 둔다"),
+        "matchInput": _boolean(defaults["matchInput"], "색 맵을 입력 그림의 색에 맞춘다(재질 색마다 따로). 입력 그림이 있는 품질본만"),
         "sizeMeters": _number(game_asset.MIN_SIZE, game_asset.MAX_SIZE, None,
                               "가장 긴 변(m). 비우면 품질본 크기, 바닥 중심 기준으로 배율만 바꾼다"),
         "upright": _boolean(False, "가장 긴 축을 세로로 세우고 넓은 끝을 위로 둔다(도구·무기). 사진에서 보이던 면은 -Y 쪽"),
@@ -436,6 +440,11 @@ SCHEMAS: dict[str, Callable[[dict[str, Any]], Schema]] = {
     "creature-kit": lambda presets: _object({
         "pieces": {"type": "array", "minItems": 1, "items": _choice(list(creature_kit.PIECES))},
         "seed": _integer(0, 2**31-1, 2210),
+    }),
+    "camp-kit": lambda presets: _object({
+        "pieces": {"type": "array", "minItems": 1, "items": _choice(list(camp_kit.PIECES))},
+        "seed": _integer(0, 2**31-1, 1225),
+        "atlasSize": _choice(list(camp_kit.ATLAS_SIZES), 4096),
     }),
     "market-kit": lambda presets: _object({
         "pieces": {"type": "array", "minItems": 1, "items": _choice(list(market_kit.PIECES))},

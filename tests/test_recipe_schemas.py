@@ -14,7 +14,7 @@ from PIL import Image
 
 from local_assets_engine.jobs import JobStore
 from local_assets_engine.presets import PresetError, load_presets
-from local_assets_engine.recipes import RECIPES, building_kit, describe_recipes, scan_mesh, terrain_texture, tree
+from local_assets_engine.recipes import RECIPES, building_kit, camp_kit, describe_recipes, scan_mesh, terrain_texture, tree
 from local_assets_engine.recipes.schemas import SCHEMAS
 from local_assets_engine.uploads import save_upload
 
@@ -93,6 +93,7 @@ def world(tmp_path_factory):
     bases = {
         "market-kit": [{"pieces": ["lantern_paper", "player"]}],
         "creature-kit": [{"pieces": ["lumbo", "player"]}],
+        "camp-kit": [{"pieces": ["lantern", "stone_wall"], "atlasSize": 2048}],
         "image": [{"subject": "red potion"}],
         "text-to-3d": [{"subject": "wooden crate"}],
         "image-to-3d": [{"source": image}],
@@ -124,6 +125,8 @@ def world(tmp_path_factory):
     # 건축 키트 재질은 기기에 받아 두는 파일이라, 스키마 검사에서는 받아 둔 것으로 친다.
     patch = pytest.MonkeyPatch()
     patch.setattr(building_kit, "missing", lambda _presets: [])
+    patch.setattr(camp_kit, "missing", lambda _presets: [])
+    patch.setattr(camp_kit, "missing_files", lambda _source: [])
     patch.setattr(terrain_texture, "missing", lambda _presets, _scans=None: [])
     patch.setattr(scan_mesh, "missing", lambda _presets, _scans=None: [])
     patch.setattr(tree, "missing", lambda _presets, _scans=None: [])

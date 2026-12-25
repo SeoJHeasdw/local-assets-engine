@@ -108,7 +108,10 @@
         4096
       ],
       "samples": 16,
-      "ao": true
+      "ao": true,
+      "lods": 1,
+      "flatten": false,
+      "matchInput": false
     }
   },
   "meshModels": [

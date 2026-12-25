@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import time
 from pathlib import Path
 
@@ -32,6 +33,7 @@ EXPOSURE_SAMPLES = 4000
 HIDDEN_AO = (0.15, 0.45)
 HIDDEN_TILT_Z = (0.5, 0.8)
 NORMAL_Z_FLOOR = 0.3
+LOD_SHARE = 0.4  # triangles every further level of detail keeps
 EMIT_CHANNELS = (("basecolor", "Base Color", "sRGB"), ("roughness", "Roughness", "Non-Color"),
                  ("metallic", "Metallic", "Non-Color"))
 
@@ -61,6 +63,25 @@ def _load_joined(path: Path, name: str):
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
     obj.name = name
     return obj
+
+
+def _load_master(args):
+    """The master, with the vertices ``flatten`` moved when it ran."""
+    import bpy
+    import numpy as np
+
+    high = _load_joined(args.master, "high")
+    if args.vertices:
+        moved = np.load(args.vertices)
+        if len(moved) != len(high.data.vertices):
+            raise SystemExit("편 정점 수가 품질본과 다릅니다.")
+        high.data.vertices.foreach_set("co", moved.astype(np.float32).ravel())
+        # Normals that came with the file still show the dents.
+        if high.data.has_custom_normals:
+            bpy.context.view_layer.objects.active = high
+            bpy.ops.mesh.customdata_custom_splitnormals_clear()
+        high.data.update()
+    return high
 
 
 def upright_matrix(coords):
@@ -293,10 +314,11 @@ def surface_error(high, low, span: float, visible_within: float, samples: int = 
 def reduce(args) -> int:
     import bpy
     from .blender_post import topology_checks
+    from .uv_charts import separate_charts
 
     print(progress_line(0, 6, "원본 불러오는 중"), flush=True)
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    high = _load_joined(args.master, "high")
+    high = _load_master(args)
     _fit(high, args.size, args.upright)
     coords, triangles = mesh_arrays(high)
     span = float((coords.max(axis=0) - coords.min(axis=0)).max())
@@ -339,6 +361,10 @@ def reduce(args) -> int:
     bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.uv.smart_project(angle_limit=math.radians(66), margin_method="FRACTION", island_margin=margin,
                              correct_aspect=True, scale_to_bounds=False)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    separate_charts(low)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.uv.pack_islands(rotate=True, margin_method="FRACTION", margin=margin, shape_method="CONCAVE")
     bpy.ops.object.mode_set(mode="OBJECT")
 
@@ -514,8 +540,8 @@ def soften_hidden_normals(normal, occlusion, counted=None, rows: int = 256) -> f
     return changed / max(1, normal.shape[0] * normal.shape[1] if counted is None else int(counted.sum()))
 
 
-def check_exports(glb: Path, fbx: Path, triangles: int, dimensions) -> dict:
-    """Load what was written back in a clean scene and compare it with the baked mesh."""
+def check_exports(glb: Path, fbx: Path, triangles: dict[str, int], dimensions) -> dict:
+    """Load what was written back in a clean scene and compare it with the baked mesh. The FBX also holds the LODs."""
     import bpy
     from mathutils import Vector
 
@@ -526,14 +552,16 @@ def check_exports(glb: Path, fbx: Path, triangles: int, dimensions) -> dict:
         importer(filepath=str(path))
         meshes = [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
         found = sum(_triangles(obj) for obj in meshes)
-        corners = [obj.matrix_world @ Vector(c) for obj in meshes for c in obj.bound_box]
+        # Coarser levels bulge a little; the size that counts is the full mesh's.
+        full = [obj for obj in meshes if not re.search(r"_LOD[1-9]$", obj.name)]
+        corners = [obj.matrix_world @ Vector(c) for obj in full for c in obj.bound_box]
         size = sorted(round(max(c[i] for c in corners) - min(c[i] for c in corners), 4) for i in range(3)) if corners else []
         images = sorted({node.image.name for obj in meshes for slot in obj.material_slots if slot.material
                          and slot.material.node_tree for node in slot.material.node_tree.nodes
                          if node.type == "TEX_IMAGE" and node.image and node.image.size[0] > 0})
         report[label] = {"triangles": found, "dimensionsMeters": size, "textures": len(images)}
-        if found != triangles:
-            report["problems"].append(f"{label} 면 수 {found} ≠ {triangles}")
+        if found != triangles[label]:
+            report["problems"].append(f"{label} 면 수 {found} ≠ {triangles[label]}")
         if len(size) != 3 or any(abs(a - b) > max(1e-3, 0.002 * b) for a, b in zip(size, expected)):
             report["problems"].append(f"{label} 크기 {size} ≠ {expected}")
         if len(images) < 3:
@@ -551,14 +579,47 @@ def _occlusion_group():
     return group
 
 
+def coarser(low, name: str, faces: int):
+    """A copy of ``low`` thinned to about ``faces`` triangles; it keeps the UVs, so every LOD reads the same maps."""
+    import bpy
+
+    lod = bpy.data.objects.new(name, low.data.copy())
+    lod.data.name = name
+    bpy.context.scene.collection.objects.link(lod)
+    lod.matrix_world = low.matrix_world.copy()
+    bpy.ops.object.select_all(action="DESELECT")
+    lod.select_set(True)
+    bpy.context.view_layer.objects.active = lod
+    modifier = lod.modifiers.new("lod", "DECIMATE")
+    modifier.use_collapse_triangulate = True
+    modifier.ratio = min(1.0, faces / _triangles(low))
+    bpy.ops.object.modifier_apply(modifier=modifier.name)
+    return lod
+
+
+def drift(full, lod) -> dict[str, float]:
+    """How far the full mesh's corners and face centres lie from a coarser level, in meters."""
+    import bpy
+    import numpy as np
+    from mathutils.bvhtree import BVHTree
+
+    coords, triangles = mesh_arrays(full)
+    points = np.concatenate([coords, coords[triangles].mean(axis=1)])
+    tree = BVHTree.FromObject(lod, bpy.context.evaluated_depsgraph_get())
+    away = np.array([tree.find_nearest(tuple(point))[3] for point in points])
+    return {"p95Meters": round(float(np.percentile(away, 95)), 5), "maxMeters": round(float(away.max()), 5)}
+
+
 def bake(args) -> int:
     import bpy
     import numpy as np
 
+    from .colour_match import corrected
+
     started = time.monotonic()
-    print(progress_line(0, 8, "원본·저면 메시 불러오는 중"), flush=True)
+    print(progress_line(0, 9, "원본·저면 메시 불러오는 중"), flush=True)
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    high = _load_joined(args.master, "high")
+    high = _load_master(args)
     _fit(high, args.size, args.upright)
     low = _load_joined(args.low, f"SM_{args.name}")
     reduce_stats = json.loads(args.reduce_stats.read_text("utf-8"))
@@ -665,6 +726,8 @@ def bake(args) -> int:
         fill_outside(pixels, fill)
         if key == "normal":
             softened = soften_hidden_normals(pixels, channels["occlusion"], valid)
+        if key == "basecolor" and args.colour_table:
+            pixels[..., :3] = corrected(pixels[..., :3], np.load(args.colour_table))
         images[key].pixels.foreach_set(pixels.ravel())
         if key in ("metallic", "roughness", "occlusion"):
             # Keep the one channel, not the whole RGBA buffer a view would hold on to.
@@ -731,18 +794,28 @@ def bake(args) -> int:
     bpy.context.view_layer.objects.active = low
     glb = args.output_dir / f"SM_{args.name}.glb"
     bpy.ops.export_scene.gltf(filepath=str(glb), export_format="GLB", use_selection=True, export_yup=True)
+    # The FBX carries the coarser levels too, named the way Unity groups them.
+    levels = [low]
+    if args.lods > 1:
+        low.name = low.data.name = f"SM_{args.name}_LOD0"
+        for level in range(1, args.lods):
+            levels.append(coarser(low, f"SM_{args.name}_LOD{level}", round(_triangles(low) * LOD_SHARE ** level)))
+    lods = [{"triangles": _triangles(level), **({} if level is low else drift(low, level))} for level in levels]
+    bpy.ops.object.select_all(action="DESELECT")
+    for level in levels:
+        level.select_set(True)
     fbx = args.output_dir / f"SM_{args.name}.fbx"
     # Unity: meters, Y up; textures stay next to the FBX as PNGs.
     bpy.ops.export_scene.fbx(filepath=str(fbx), use_selection=True, object_types={"MESH"},
                              apply_scale_options="FBX_SCALE_UNITS", axis_forward="-Z", axis_up="Y",
                              bake_space_transform=True, mesh_smooth_type="FACE", use_tspace=True,
                              path_mode="STRIP", embed_textures=False)
-    exported = check_exports(glb, fbx, _triangles(low), low.dimensions)
+    exported = check_exports(glb, fbx, {"glb": lods[0]["triangles"], "fbx": sum(level["triangles"] for level in lods)}, low.dimensions)
     stats = {"device": device, "samples": args.samples, "textureSize": args.texture_size,
              "cageExtrusionMeters": round(extrusion, 5), "rayReachMeters": round(reach, 5),
              "metallicConstant": metallic_constant, "missFraction": round(miss_fraction, 5),
              "softenedNormalFraction": round(softened, 5),
-             "exportCheck": exported, "bakeSeconds": timings,
+             "exportCheck": exported, "bakeSeconds": timings, "lods": lods, "colourMatched": bool(args.colour_table),
              "files": {**files, "glb": glb.name, "fbx": fbx.name, "misses": "bake-misses.png"},
              "bytes": {"glb": glb.stat().st_size, "fbx": fbx.stat().st_size},
              "seconds": round(time.monotonic() - started, 2)}
@@ -774,6 +847,7 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("reduce")
     r.add_argument("--master", required=True, type=Path)
     r.add_argument("--output", required=True, type=Path)
+    r.add_argument("--vertices", type=Path, help="moved vertices from flatten")
     r.add_argument("--stats", required=True, type=Path)
     r.add_argument("--target-faces", required=True, type=int)
     r.add_argument("--texture-size", type=int, default=1024)
@@ -786,6 +860,7 @@ def main(argv: list[str] | None = None) -> int:
     b = sub.add_parser("bake")
     b.add_argument("--master", required=True, type=Path)
     b.add_argument("--low", required=True, type=Path)
+    b.add_argument("--vertices", type=Path, help="moved vertices from flatten")
     b.add_argument("--reduce-stats", required=True, type=Path)
     b.add_argument("--output-dir", required=True, type=Path)
     b.add_argument("--stats", required=True, type=Path)
@@ -795,6 +870,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--ao", action=argparse.BooleanOptionalAction, default=True)
     b.add_argument("--size", type=float, help="longest side in meters; must match the reduce step")
     b.add_argument("--upright", action="store_true", help="must match the reduce step")
+    b.add_argument("--lods", type=int, default=1, help="levels of detail in the FBX, the full mesh included")
+    b.add_argument("--colour-table", type=Path, help="gains from colour_match for the base colour")
     c = sub.add_parser("compare")
     c.add_argument("--panel", action="append", required=True, help="label=/path.png")
     c.add_argument("--output", required=True, type=Path)

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from ..jobs import JobNotFound
 from ..presets import PresetError
 from .base import Recipe, bool_param, choice_param, float_param, int_param
-from .mesh import report_mesh_checks
+from .mesh import input_view, report_mesh_checks
 
 if TYPE_CHECKING:
     from ..jobs import JobStore
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 NAME = re.compile(r"[a-z0-9][a-z0-9_]{0,39}")
 MIN_FACES, MAX_FACES = 100, 200_000
 MIN_SIZE, MAX_SIZE = 0.01, 1000.0
+MAX_LODS = 3
 # 보이는 면의 95% 형상 오차가 가장 긴 변의 이 비율을 넘으면 사람이 보도록 알린다. 판정은 하지 않는다.
 SHAPE_ERROR_WARN = 0.02
 # 원본 표본 중 이 비율 이상이 껍데기 밖에서 사라졌으면(얇은 돌출부 소실 등) 알린다.
@@ -77,14 +78,20 @@ def prepare(params: dict[str, Any], presets: dict[str, Any], store: "JobStore") 
         "targetFaces": int_param(params, "targetFaces", defaults["targetFaces"], MIN_FACES, MAX_FACES),
         "textureSize": choice_param(params, "textureSize", defaults["textureSize"], defaults["textureSizes"]),
         "ao": bool_param(params, "ao", defaults["ao"]),
+        "lods": int_param(params, "lods", defaults["lods"], 1, MAX_LODS),
+        "flatten": bool_param(params, "flatten", defaults["flatten"]),
+        "matchInput": bool_param(params, "matchInput", defaults["matchInput"]),
         "name": name,
         "sizeMeters": size,
         "resize": params.get("sizeMeters") is not None,
         "upright": bool_param(params, "upright", False),
         "sourceState": _existing(store, job_id, meta.get("sourceStateFile")),
         "inputImage": _existing(store, job_id, "mesh/input.png"),
+        "inputView": input_view(meta.get("upright") or None),
         "subject": job["params"].get("subject", job.get("title", "")),
     }
+    if normalized["matchInput"] and not normalized["inputImage"]:
+        raise PresetError("matchInput은 입력 그림이 남아 있는 품질본에만 쓸 수 있습니다.")
     return normalized, f"게임용 에셋 · {normalized['subject']}"
 
 
@@ -95,17 +102,38 @@ def run(ctx: "JobContext") -> None:
     master = Path(p["masterPath"])
     low, reduce_stats, bake_stats = game / "low.glb", game / "reduce.json", game / "bake.json"
     resize = (["--size", p["sizeMeters"]] if p.get("resize") else []) + (["--upright"] if p.get("upright") else [])
+    ironed = None
+    if p.get("flatten"):
+        moved = game / "flat-vertices.npy"
+        with ctx.stage("flatten", "판의 굴곡 펴기") as stage:
+            stage.run([sys.executable, "-m", "local_assets_engine.tools.flatten", "--master", master,
+                       "--vertices", moved, "--stats", game / "flatten.json"])
+        ironed = json.loads((game / "flatten.json").read_text("utf-8"))
+    shape = ["--master", master, *(["--vertices", moved] if ironed else []), *resize]
     with ctx.stage("game-reduce", "면 줄이기·UV 펴기") as stage:
-        stage.run([*TOOL, "reduce", "--master", master, "--output", low, "--stats", reduce_stats,
-                   "--target-faces", p["targetFaces"], "--texture-size", p["textureSize"], *resize])
+        stage.run([*TOOL, "reduce", *shape, "--output", low, "--stats", reduce_stats,
+                   "--target-faces", p["targetFaces"], "--texture-size", p["textureSize"]])
+    colours = None
+    if p.get("matchInput"):
+        table = game / "colour-table.npy"
+        with ctx.stage("colour-match", "입력 그림과 색 맞추기") as stage:
+            stage.run([sys.executable, "-m", "local_assets_engine.tools.colour_match", "--master", master,
+                       "--input", p["inputImage"], "--table", table, "--stats", game / "colour.json",
+                       *(["--view", ",".join(str(v) for v in p["inputView"])] if p.get("inputView") else [])])
+        colours = json.loads((game / "colour.json").read_text("utf-8"))
     with ctx.stage("game-bake", "노멀·색·거칠기·AO 굽기") as stage:
-        command = [*TOOL, "bake", "--master", master, "--low", low, "--reduce-stats", reduce_stats,
+        command = [*TOOL, "bake", *shape, "--low", low, "--reduce-stats", reduce_stats,
                    "--output-dir", game, "--stats", bake_stats, "--name", p["name"],
-                   "--texture-size", p["textureSize"], "--samples", game_defaults(ctx.presets)["samples"], *resize]
+                   "--texture-size", p["textureSize"], "--samples", game_defaults(ctx.presets)["samples"],
+                   "--lods", p.get("lods", 1)]
+        if colours and colours["applied"]:
+            command += ["--colour-table", table]
         if not p["ao"]:
             command.append("--no-ao")
         stage.run(command)
     low.unlink(missing_ok=True)
+    if ironed:
+        moved.unlink(missing_ok=True)
     reduced = json.loads(reduce_stats.read_text("utf-8"))
     baked = json.loads(bake_stats.read_text("utf-8"))
     glb = game / baked["files"]["glb"]
@@ -138,7 +166,8 @@ def run(ctx: "JobContext") -> None:
 
     stats = {"triangles": reduced["triangles"], "vertices": reduced["vertices"],
              "sourceTriangles": reduced["sourceTriangles"], "surfaceError": reduced["surfaceError"],
-             "bottomOffsetMeters": reduced["bottomOffsetMeters"], "topology": reduced["topology"], "bake": baked}
+             "bottomOffsetMeters": reduced["bottomOffsetMeters"], "topology": reduced["topology"], "bake": baked,
+             **({"flatten": ironed} if ironed else {}), **({"colour": colours} if colours else {})}
     files = {key: ctx.rel(game / name) for key, name in baked["files"].items()}
     asset = ctx.add_asset(
         kind="mesh", role="final", file=glb, preview=inspection / "game-0.png",
@@ -161,6 +190,9 @@ def run(ctx: "JobContext") -> None:
     if baked["missFraction"] > MISS_WARN:
         ctx.add_finding(severity="warn", code="mesh.game_bake_misses", where="게임용 텍스처", asset_id=asset["id"],
                         params={"missFraction": baked["missFraction"]}, evidence=[game / "bake-misses.png", compare])
+    if colours and not colours["applied"]:
+        ctx.add_finding(severity="warn", code="mesh.game_colour_unmatched", where="게임용 텍스처", asset_id=asset["id"],
+                        params={"silhouetteIoU": (colours["view"] or {}).get("silhouetteIoU")}, evidence=[review / "review.png"])
     if baked["exportCheck"]["problems"]:
         ctx.add_finding(severity="fail", code="mesh.game_export_mismatch", where="게임용 파일", asset_id=asset["id"],
                         params={"problems": baked["exportCheck"]["problems"]}, evidence=[bake_stats])
