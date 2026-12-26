@@ -12,7 +12,6 @@ CONFIG_DIR = ROOT / "config"
 PRESETS_PATH = CONFIG_DIR / "presets.json"
 ENGINES_DIR = ROOT / "engines"
 TRELLIS_DIR = ENGINES_DIR / "trellis-mac"
-VIDEO_DIR = ENGINES_DIR / "video"
 LTX_DIR = ENGINES_DIR / "ltx-2"
 H3_DIR = ENGINES_DIR / "minimax-h3"
 PIXAL3D_DIR = ENGINES_DIR / "pixal3d"
@@ -58,11 +57,6 @@ def trellis_generate_script() -> Path:
 def xatlas_library() -> Path:
     """xatlas with the chart merge fix (scripts/setup_xatlas.sh); the UV step uses the wheel without it."""
     return ENGINES_DIR / "xatlas" / "libxatlas-f700c779-merge-fast.dylib"
-
-
-def video_python() -> Path:
-    """The video model's own environment (scripts/setup_video.sh)."""
-    return VIDEO_DIR / ".venv" / "bin" / "python"
 
 
 def ltx_python() -> Path:

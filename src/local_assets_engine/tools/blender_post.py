@@ -1,7 +1,7 @@
 """Normalize a generated mesh for game engines with Blender (bpy).
 
-Joins parts, applies transforms, decimates to a face budget, puts the pivot at
-the bottom center, scales the longest side to ``--size`` meters, exports GLB.
+Joins parts, applies transforms, puts the pivot at the bottom center, scales the
+longest side to ``--size`` meters, exports GLB.
 """
 
 from __future__ import annotations
@@ -159,9 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--stats", required=True, type=Path)
-    parser.add_argument("--target-faces", type=int, default=0, help="0 keeps every face")
     parser.add_argument("--size", type=float, default=1.0, help="longest side in meters, 0 keeps scale")
-    parser.add_argument("--audit-dir", type=Path, default=None)
     parser.add_argument("--normalization", type=Path, default=None, help="share the quality master's pivot and scale")
     parser.add_argument("--rotation", default=None,
                         help="nine comma-separated numbers, row-major: generation frame to upright, applied before sizing")
@@ -202,23 +200,11 @@ def main(argv: list[str] | None = None) -> int:
 
     faces_in = len(obj.data.polygons)
     print(progress_line(1, 4, f"면 {faces_in:,}개 정리 중"), flush=True)
-    if args.target_faces and faces_in > args.target_faces:
-        modifier = obj.modifiers.new("decimate", "DECIMATE")
-        modifier.decimate_type = "COLLAPSE"
-        modifier.ratio = args.target_faces / faces_in
-        bpy.ops.object.modifier_apply(modifier=modifier.name)
 
     mesh = obj.data
     coords = np.empty(len(mesh.vertices) * 3, dtype=np.float64)
     mesh.vertices.foreach_get("co", coords)
     coords = coords.reshape(-1, 3)
-    if args.audit_dir:
-        mesh.calc_loop_triangles()
-        audit_faces = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)
-        mesh.loop_triangles.foreach_get("vertices", audit_faces)
-        args.audit_dir.mkdir(parents=True, exist_ok=True)
-        np.savez(args.audit_dir / "post-geometry.npz", vertices=coords,
-                 faces=audit_faces.reshape(-1, 3))
     low, high = coords.min(axis=0), coords.max(axis=0)
     dimensions = high - low
     longest = float(dimensions.max())
@@ -240,8 +226,6 @@ def main(argv: list[str] | None = None) -> int:
     mesh.vertices.foreach_get("co", checked_coords)
     # Topology inspection does not approve/reject or silently remesh an asset.
     topology = topology_checks(checked_coords.reshape(-1, 3), triangles.reshape(-1, 3))
-    if args.target_faces and len(mesh.loop_triangles) > args.target_faces:
-        topology["warnings"].append("감축 후에도 요청한 면 수를 넘었습니다.")
     for warning in topology["warnings"]:
         print(f"[mesh warning] {warning}", flush=True)
 

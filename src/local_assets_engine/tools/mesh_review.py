@@ -195,7 +195,6 @@ def align_to_input(path: Path, input_image: Path, npz_rotation=None, known_view=
     whose silhouette overlaps the input cutout best.
     """
     import bpy
-    import numpy as np
     from PIL import Image
 
     with Image.open(input_image) as image:

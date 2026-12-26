@@ -125,7 +125,6 @@ def prepare_mesh_params(params: dict[str, Any], presets: dict[str, Any]) -> dict
         "targetFaces": int_param(params, "targetFaces", defaults["targetFaces"], 0, 1_000_000),
         "sizeMeters": float_param(params, "sizeMeters", defaults["sizeMeters"], 0.0, 1000.0),
         "meshSeed": seed_param({"seed": params.get("meshSeed")}),
-        "audit": bool_param(params, "audit", False),
         "gameFaces": int_param(params, "gameFaces", defaults.get("gameFaces", 0), 0, 1_000_000),
         "gameTextureSize": choice_param(params, "gameTextureSize", defaults.get("gameTextureSize", 2048), mesh["textureSizes"]),
     }
@@ -277,7 +276,7 @@ def finish_quality_mesh(ctx: "JobContext", p: dict[str, Any], *, concept_asset_i
         with ctx.stage(f"post-{name}", f"{label} 크기·원점 정리") as stage:
             command = [sys.executable, "-m", "local_assets_engine.tools.blender_post",
                        "--input", raw_glb, "--output", final_glb, "--stats", stats_path,
-                       "--target-faces", 0, "--size", p["sizeMeters"]]
+                       "--size", p["sizeMeters"]]
             if rotation:
                 command += ["--rotation", *rotation]
             if name == "game":
@@ -352,51 +351,6 @@ def finish_quality_mesh(ctx: "JobContext", p: dict[str, Any], *, concept_asset_i
                             params={key: pose[key] for key in ("tiltDegrees", "turnDegrees", "baseShare")},
                             evidence=evidence)
     return assets[0]
-
-
-def finish_mesh(ctx: "JobContext", p: dict[str, Any], *, concept_asset_id: str | None = None) -> dict[str, Any]:
-    """Shared measured postprocessing for new meshes and legacy recovery jobs."""
-    mesh_dir = ctx.dir / "mesh"
-    raw_glb = mesh_dir / "raw.glb"
-    input_path = mesh_dir / "input.png"
-    final_glb = mesh_dir / "asset.glb"
-    stats_path = mesh_dir / "asset.stats.json"
-    with ctx.stage("post", "메시 정리 (Blender)") as stage:
-        post_args = [
-            sys.executable, "-m", "local_assets_engine.tools.blender_post",
-            "--input", raw_glb, "--output", final_glb, "--stats", stats_path,
-            "--target-faces", p["targetFaces"], "--size", p["sizeMeters"],
-        ]
-        if p.get("audit"):
-            post_args += ["--audit-dir", mesh_dir / "audit"]
-        stage.run(post_args, cwd=mesh_dir)
-    stats = json.loads(stats_path.read_text("utf-8"))
-    # generate.py는 GLB와 함께 OBJ 사본을 남긴다. 소품 하나에 100MB가 넘어 보관하지 않는다.
-    (mesh_dir / "raw.obj").unlink(missing_ok=True)
-
-    optimized: Path | None = None
-    if gltfpack := find_tool("gltfpack"):
-        optimized = mesh_dir / "asset.opt.glb"
-        with ctx.stage("optimize", "게임용 최적화 (gltfpack)") as stage:
-            stage.run([gltfpack, "-i", final_glb, "-o", optimized], cwd=mesh_dir)
-    else:
-        ctx.skip_stage("optimize", "게임용 최적화 (gltfpack)", "gltfpack을 찾지 못해 건너뜀")
-
-    asset = ctx.add_asset(
-        kind="mesh", role="final", file=final_glb, preview=input_path,
-        meta={
-            "seed": p["meshSeed"], "pipelineType": p["pipelineType"], "textureSize": p["textureSize"],
-            "targetFaces": p["targetFaces"], "sizeMeters": p["sizeMeters"], "stats": stats,
-            "rawFile": ctx.rel(raw_glb),
-            "optimizedFile": ctx.rel(optimized) if optimized else None,
-            "optimizedBytes": optimized.stat().st_size if optimized else None,
-            "source": p.get("source"), "conceptAsset": concept_asset_id,
-            "processingVersion": 1,
-        },
-    )
-    report_mesh_checks(ctx, asset, stats, where="메시", evidence=[stats_path],
-                       faces=(p["targetFaces"], stats.get("triangles", 0)))
-    return asset
 
 
 def _prepare_image_to_3d(params: dict[str, Any], presets: dict[str, Any], store: "JobStore") -> tuple[dict[str, Any], str]:

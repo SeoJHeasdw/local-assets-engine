@@ -44,8 +44,8 @@ test("invalid input is rejected before it reaches the engine", () => {
 });
 
 test("2D model choice reaches the engine without affecting the 3D concept default", () => {
-  const form = {kind: "2d", subject: "a traveler", preset: "anime-character", imageModel: "z-image-turbo", removeBackground: false};
-  assert.equal(buildJobRequest(form).params.imageModel, "z-image-turbo");
+  const form = {kind: "2d", subject: "a traveler", preset: "anime-character", imageModel: "flux2-klein-4b-bf16", removeBackground: false};
+  assert.equal(buildJobRequest(form).params.imageModel, "flux2-klein-4b-bf16");
   assert.equal(buildJobRequest(form).params.removeBackground, false);
   assert.equal(buildJobRequest({...form, kind: "3d", preset: "prop-3d"}).params.imageModel, undefined);
 });

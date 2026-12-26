@@ -4,7 +4,6 @@ import json
 import re
 import shutil
 import sys
-from pathlib import Path
 from ..jobs import JobNotFound
 from ..presets import PresetError
 from ..uploads import resolve_upload

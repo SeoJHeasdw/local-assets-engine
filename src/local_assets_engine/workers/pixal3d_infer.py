@@ -43,7 +43,6 @@ import math
 import os
 import sys
 import time
-import types
 from pathlib import Path
 
 MAIN_REPO = "TencentARC/Pixal3D"

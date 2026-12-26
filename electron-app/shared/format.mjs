@@ -10,7 +10,6 @@ export const STAGE_STATE_LABELS = {
 export const REVIEW_LABELS = { pending: "검토 대기", approved: "승인", rejected: "거절" };
 export const RECIPE_LABELS = {
   image: "2D 후보", "image-to-3d": "이미지 → 3D", "text-to-3d": "텍스트 → 3D", previz: "프리비즈 샷",
-  "repair-mesh": "기존 3D 복구",
   "refine-mesh": "3D 원본 재구성", "game-asset": "게임용 에셋 굽기", "building-kit": "건축 키트", "edit-asset": "에셋 편집", "import-image": "가져온 이미지",
   "terrain-texture": "지형 질감", "scan-mesh": "스캔 원본", tree: "나무",
   selftest: "엔진 자체 점검",
@@ -49,12 +48,6 @@ export function formatDuration(seconds) {
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}분 ${String(seconds % 60).padStart(2, "0")}초`;
   return `${Math.floor(minutes / 60)}시간 ${String(minutes % 60).padStart(2, "0")}분`;
-}
-
-export function elapsedSeconds(startedAt, finishedAt, now = Date.now()) {
-  if (!startedAt) return null;
-  const end = finishedAt ? Date.parse(finishedAt) : now;
-  return Math.max(0, (end - Date.parse(startedAt)) / 1000);
 }
 
 export function escapeHtml(value) {

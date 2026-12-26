@@ -177,7 +177,7 @@ def main():
         for o in objects:o.hide_render=True;o.hide_set(True)
         print(progress_line(i+1,len(names),f'{name}: {stats["triangles"]} triangles'),flush=True)
     (out/'market.json').write_text(json.dumps(report,indent=2))
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
     columns=5;tile=256;rows=math.ceil(len(names)/columns)
     board=Image.new('RGB',(columns*tile,rows*(tile+32)),(31,39,48));draw=ImageDraw.Draw(board)
     for i,name in enumerate(names):

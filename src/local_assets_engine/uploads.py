@@ -2,7 +2,6 @@
 import io
 import re
 import secrets
-from pathlib import Path
 from PIL import Image, UnidentifiedImageError
 from .presets import PresetError
 

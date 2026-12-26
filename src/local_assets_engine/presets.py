@@ -14,9 +14,8 @@ STANDIN_SHAPES = ("box", "cylinder", "sphere")
 STANDIN_AXES = ("x", "y", "z")
 CAMERA_PARTS = ("shot", "angle", "move")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
-# diffusers: Wan2.2 TI2V(workers/video_runner.py), ltx-2: Lightricks 공식 코드(workers/ltx_runner.py),
-# minimax-h3: diffusers Modular 파이프라인(workers/h3_runner.py)
-VIDEO_RUNTIMES = ("diffusers", "ltx-2", "minimax-h3")
+# ltx-2: Lightricks 공식 코드(workers/ltx_runner.py), minimax-h3: diffusers Modular 파이프라인(workers/h3_runner.py)
+VIDEO_RUNTIMES = ("ltx-2", "minimax-h3")
 LTX_FILE_ROLES = ("transformer", "textEncoder", "videoVae", "audioVae", "spatialUpsampler")
 
 
@@ -64,25 +63,13 @@ def _check_video(data: dict[str, Any]) -> None:
                 or not least <= frames <= int(model["maxFrames"]):
             raise PresetError(f"{model['id']}: 프레임 수(기본·maxFrames)는 {frame_multiple}의 배수 + {offset}이고 "
                               f"{least}~maxFrames여야 합니다.")
-        runtime = model.get("runtime", "diffusers")
+        runtime = model.get("runtime")
         if runtime not in VIDEO_RUNTIMES:
             raise PresetError(f"{model['id']}: runtime은 {', '.join(VIDEO_RUNTIMES)} 중 하나여야 합니다.")
         if runtime == "ltx-2":
             _check_ltx(model, size_multiple, frame_multiple)
-            continue
-        if runtime == "minimax-h3":
+        else:
             _check_h3(model, size_multiple, frame_multiple)
-            continue
-        if (size_multiple, frame_multiple, offset) != (32, 4, 1):
-            raise PresetError(f"{model['id']}: diffusers Wan 모델은 32의 배수 크기·4k+1 프레임만 받습니다.")
-        if any(key in model for key in ("sampler", "transformer", "qualities")):
-            raise PresetError(f"{model['id']}: diffusers Wan 모델은 원본 일정(sampler·transformer 없음)만, 품질 단계 없이 받습니다.")
-        if tiling := model.get("vaeTiling"):
-            tile, overlap = int(tiling.get("tile") or 0), int(tiling.get("overlap") or 0)
-            if tile % 32 or overlap % 32 or not 0 < overlap < tile:
-                raise PresetError(f"{model['id']}: vaeTiling의 tile·overlap은 32의 배수이고 0 < overlap < tile이어야 합니다.")
-        if "mpsHighWatermarkRatio" in model and not 0 < float(model["mpsHighWatermarkRatio"]) <= 2:
-            raise PresetError(f"{model['id']}: mpsHighWatermarkRatio는 0보다 크고 2 이하여야 합니다.")
     camera = data.get("video", {}).get("camera", {})
     for part in CAMERA_PARTS:
         options = camera.get(part, [])
@@ -260,8 +247,6 @@ def _check_ltx(model: dict[str, Any], size_multiple: int, frame_multiple: int) -
     # 1단계가 절반 해상도(64의 배수), VAE 시간 압축이 8배다. 더 큰 배수만 받는다.
     if size_multiple % 64 or frame_multiple % 8:
         raise PresetError(f"{model['id']}: DFR은 sizeMultiple이 64의, frameMultiple이 8의 배수여야 합니다.")
-    if any(key in model for key in ("transformer", "vaeTiling", "mpsHighWatermarkRatio")):
-        raise PresetError(f"{model['id']}: transformer·vaeTiling·mpsHighWatermarkRatio는 diffusers 모델 설정입니다.")
     qualities = model.get("qualities") or []
     ids = [quality.get("id") for quality in qualities]
     if not qualities or len(set(ids)) != len(ids) or not all(ids) or model.get("quality") not in ids:
@@ -272,8 +257,8 @@ def _check_ltx(model: dict[str, Any], size_multiple: int, frame_multiple: int) -
 
 def _check_h3(model: dict[str, Any], size_multiple: int, frame_multiple: int) -> None:
     """MiniMax H3 (diffusers Modular): guidance-distilled, 24 fps, 17n+5 frames of 5–15 s."""
-    if any(key in model for key in ("qualities", "files", "transformer")):
-        raise PresetError(f"{model['id']}: MiniMax H3는 qualities·files·transformer 없이 저장소 스냅샷만 씁니다.")
+    if any(key in model for key in ("qualities", "files")):
+        raise PresetError(f"{model['id']}: MiniMax H3는 qualities·files 없이 저장소 스냅샷만 씁니다.")
     lora = model.get("stepLora")
     if (model.get("sampler") or None) != ({"kind": "hyperflow"} if lora else None):
         raise PresetError(f"{model['id']}: MiniMax H3의 sampler는 stepLora와 함께 쓰는 {{'kind': 'hyperflow'}}뿐입니다.")
@@ -291,7 +276,7 @@ def _check_h3(model: dict[str, Any], size_multiple: int, frame_multiple: int) ->
 
 
 def video_quality(model: dict[str, Any], quality_id: str | None = None) -> dict[str, Any] | None:
-    """The model's quality step (LTX: preview at the shot size, final at twice it). Wan has none."""
+    """The model's quality step (LTX: preview at the shot size, final at twice it). MiniMax H3 has none."""
     qualities = model.get("qualities") or []
     if not qualities:
         if quality_id:
@@ -305,12 +290,12 @@ def video_quality(model: dict[str, Any], quality_id: str | None = None) -> dict[
 
 
 def video_multiples(model: dict[str, Any]) -> tuple[int, int]:
-    """Grid a model's size and frame count snap to: Wan is 32 px and 4k+1 frames."""
-    return int(model.get("sizeMultiple", 32)), int(model.get("frameMultiple", 4))
+    """Grid a model's size and frame count snap to: LTX is 64 px and 8 frames, MiniMax H3 32 px and 17 frames."""
+    return int(model["sizeMultiple"]), int(model["frameMultiple"])
 
 
 def video_frame_rule(model: dict[str, Any]) -> tuple[int, int]:
-    """``(offset, minimum)`` of the frame grid ``frameMultiple·n + offset``: Wan·LTX are k·n+1 from one step up,
+    """``(offset, minimum)`` of the frame grid ``frameMultiple·n + offset``: LTX is 8n+1 from one step up,
     MiniMax H3 is 17n+5 from 124 frames (its VAE groups 17 frames, and it makes 5–15 s)."""
     offset = int(model.get("frameOffset", 1))
     return offset, int(model.get("minFrames", video_multiples(model)[1] + offset))

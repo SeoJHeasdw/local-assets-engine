@@ -32,10 +32,8 @@ CONTEXT = {
     ("text-to-video", ("height",)): [(("width",), 256)],
     ("image-to-video", ("width",)): [(("height",), 256)],
     ("image-to-video", ("height",)): [(("width",), 256)],
-    # 기본 영상 모델(LTX DFR 증류판)은 스텝·CFG·부정 프롬프트가 고정이고 프레임이 8k+1(최소 9)이다.
-    # 범위는 가장 넓게 받는 Wan 원본 모델에서 본다.
-    **{(recipe, (key,)): [(("videoModel",), "wan2.2-ti2v-5b")]
-       for recipe in ("text-to-video", "image-to-video") for key in ("steps", "guidance", "negativePrompt", "frames")},
+    # 기본 영상 모델(LTX DFR 증류판)은 스텝이 고정이다. 범위는 스텝을 바꿀 수 있는 H3에서 본다.
+    **{(recipe, ("steps",)): [(("videoModel",), "minimax-h3")] for recipe in ("text-to-video", "image-to-video")},
     # 8,000자까지 받는 것은 공식 형식이 긴 H3뿐이다. 다른 모델은 2,000자에서 거절한다.
     **{(recipe, ("videoPrompt",)): [(("videoModel",), "minimax-h3")] for recipe in ("text-to-video", "image-to-video")},
     ("selftest", ("failAt",)): [(("steps",), 10)],
@@ -43,7 +41,7 @@ CONTEXT = {
     ("edit-asset", ("plan", "frame", "crop", "y")): [(("plan", "frame", "crop", "h"), 0.01)],
 }
 # 값마다 맞는 맥락이 다른 선택지. pipelineType은 3D 모델마다 고를 수 있는 해상도가 다르다(기본 Pixal3D 밖의 값은 TRELLIS.2).
-# 프레임 상한은 영상 모델마다 다르다(Wan 121, LTX 20초). 가장 긴 상한은 그 상한을 가진 모델에서 본다.
+# 프레임 상한은 영상 모델마다 다르다(H3 15초, LTX 20초). 가장 긴 상한은 그 상한을 가진 모델에서 본다.
 LONGEST_VIDEO = max([load_presets()["videoModel"], *load_presets()["videoModels"]], key=lambda m: m["maxFrames"])
 VALUE_CONTEXT = {
     **{(recipe, ("pipelineType",)): {kind: [(("meshModel",), "trellis2")] for kind in ("512", "1024")}
@@ -59,7 +57,7 @@ COERCED_CHOICES = {("previz", ("shots", ITEM, "ease"))}
 
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
-    """A store holding one image, one refinable mesh, one legacy mesh and one upload."""
+    """A store holding one image, one refinable mesh and one upload."""
     store = JobStore(tmp_path_factory.mktemp("schemas") / "jobs")
 
     def job(recipe, files, asset):
@@ -79,11 +77,6 @@ def world(tmp_path_factory):
     mesh = job("image-to-3d", {"mesh/asset.glb": b"glb", "mesh/source.npz": b"npz", "mesh/input.png": None},
                {"id": "a01", "kind": "mesh", "role": "final", "file": "mesh/asset.glb", "meta": {
                    "seed": 7, "pipelineType": "512", "sizeMeters": 1, "sourceStateFile": "mesh/source.npz"}})
-    legacy = job("text-to-3d", {"mesh/raw.glb": b"glb", "mesh/input.png": None,
-                                "job.log": b"Baking PBR textures via KDTree (1024x1024)...\n"},
-                 {"id": "a01", "kind": "mesh", "role": "final", "file": "mesh/raw.glb", "preview": "mesh/input.png",
-                  "meta": {"rawFile": "mesh/raw.glb", "pipelineType": "512", "textureSize": 1024,
-                           "targetFaces": 12, "sizeMeters": 2, "seed": 123}})
     picture = io.BytesIO()
     Image.new("RGBA", (8, 8), "blue").save(picture, format="PNG")
     upload = save_upload(store, picture.getvalue())["id"]
@@ -97,7 +90,6 @@ def world(tmp_path_factory):
         "image": [{"subject": "red potion"}],
         "text-to-3d": [{"subject": "wooden crate"}],
         "image-to-3d": [{"source": image}],
-        "repair-mesh": [{"source": legacy}],
         "refine-mesh": [{"source": mesh}],
         "game-asset": [{"source": mesh}],
         "building-kit": [{"pieces": ["wall", "floor"]}],

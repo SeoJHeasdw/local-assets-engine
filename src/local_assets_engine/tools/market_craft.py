@@ -461,8 +461,6 @@ def wind_chime(rng) -> list[Part]:
 
 def key(rng) -> list[Part]:
     """The storehouse key: a moon in its bow, turned collars and a stepped bit."""
-    t = np.arange(18) / 18 * math.tau
-    bit = [(0.0, 0.03), (0.105, 0.03), (0.105, 0.066), (0.062, 0.066), (0.062, 0.09), (0.12, 0.09), (0.12, 0.135), (0.075, 0.135), (0.075, 0.158), (0.105, 0.158), (0.105, 0.19), (0.0, 0.19)]
     parts = [ring("Key bow", "Brass", (0, 0, 0.415), 0.108, 0.0175, 32, 8, axis=(0, 1, 0)),
              *[ball("Bow bead", "Brass", (0.125 * math.sin(a), 0, 0.415 + 0.125 * math.cos(a)), 0.02, 10, 7) for a in (0, math.pi / 2, -math.pi / 2)],
              crescent("Bow moon", "Brass", 0.072, 0.014, lambda x, z: 0 * x).turned(rot("y", -90)).moved((0, 0, 0.412)), ball("Bow gem", "Jade", (0, 0, 0.424), (0.026, 0.018, 0.026), 14, 8),

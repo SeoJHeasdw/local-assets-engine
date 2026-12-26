@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {
-  defaults,adjustPixels,frameImage,overlayImage,projectOverlay,migratePlan,renderEdit,colorLayer,stampLayer,
-  outputToSource,sourceToOutput,frameLayout,imageRegionMask,meshContext,texturedFaces,surfaceRegionMask,stampFaces,needsGeometry,usedStamps,
+  defaults,frameImage,overlayImage,projectStamp,migratePlan,renderEdit,colorLayer,stampLayer,
+  outputToSource,frameLayout,imageRegionMask,meshContext,texturedFaces,surfaceRegionMask,stampFaces,needsGeometry,usedStamps,
 } from '../../electron-app/shared/editing.mjs';
 import {buildJobRequest} from '../../electron-app/shared/format.mjs';
 
@@ -12,10 +12,10 @@ const solid=(width,height,color)=>({width,height,data:new Uint8ClampedArray(widt
 const pixel=(image,x,y)=>Array.from(image.data.slice((y*image.width+x)*4,(y*image.width+x)*4+4));
 
 test('identity preserves pixels and color replacement keeps alpha and unmatched colors',()=>{
- const p=new Uint8ClampedArray([180,80,40,128,20,20,20,0]);
- assert.deepEqual(adjustPixels(p,defaults()),p);
+ const p=new Uint8ClampedArray([180,80,40,128,20,20,20,0]),image={width:2,height:1,data:p};
+ assert.deepEqual(renderEdit(image,defaults()).data,p);
  const plan={...defaults(),recolor:{enabled:true,from:'#b45028',to:'#2850b4',tolerance:.05}};
- const out=adjustPixels(p,plan);assert.deepEqual(Array.from(out),[40,80,180,128,20,20,20,0]);assert.equal(p[0],180);
+ const out=renderEdit(image,plan).data;assert.deepEqual(Array.from(out),[40,80,180,128,20,20,20,0]);assert.equal(p[0],180);
 });
 test('rotation, reflection and crop preserve coordinate order',()=>{
  const im={width:2,height:1,data:new Uint8ClampedArray([255,0,0,255,0,0,255,255])};
@@ -24,12 +24,19 @@ test('rotation, reflection and crop preserve coordinate order',()=>{
  assert.equal(frameImage(solid(8,4,[1,2,3,255]),{crop:'square'}).width,4);
 });
 test('screen positions map back to the original through rotation, flip, free crop and margins',()=>{
+ // 원본 픽셀마다 다른 색을 넣고, 실제로 그려진 화면 픽셀의 색이 outputToSource가 가리킨 원본 픽셀과 같은지 본다.
+ const width=200,height=100,image={width,height,data:new Uint8ClampedArray(width*height*4)};
+ for (let y=0;y<height;y++) for (let x=0;x<width;x++) image.data.set([x,y,7,255],(y*width+x)*4);
  for (const turns of [0,1,2,3]) for (const flipX of [false,true]) {
-  const frame={turns,flipX,crop:{x:.1,y:.2,w:.6,h:.5},padding:.1};
-  for (const [u,v] of [[.3,.4],[.55,.6],[.2,.35]]) {
-   const [x,y]=sourceToOutput(frame,200,100,u,v),[bu,bv]=outputToSource(frame,200,100,x,y);
-   assert.ok(Math.abs(bu-u)<1e-9&&Math.abs(bv-v)<1e-9,`turns ${turns} flip ${flipX}`);
+  const frame={turns,flipX,crop:{x:.1,y:.2,w:.6,h:.5},padding:.1},out=frameImage(image,frame,{resize:false});
+  let inside=0;
+  for (let y=0;y<out.height;y+=7) for (let x=0;x<out.width;x+=7) {
+   const [r,g,,alpha]=pixel(out,x,y);
+   if (!alpha) continue;
+   const [u,v]=outputToSource(frame,width,height,(x+.5)/out.width,(y+.5)/out.height);
+   assert.deepEqual([Math.floor(u*width),Math.floor(v*height)],[r,g],`turns ${turns} flip ${flipX}`);inside++;
   }
+  assert.ok(inside>50);
  }
  const layout=frameLayout({crop:{x:0,y:0,w:.5,h:1},padding:.25,width:100},40,20);
  assert.deepEqual([layout.crop.w,layout.crop.h,layout.pad,layout.cw,layout.ch,layout.ow,layout.oh],[20,20,5,30,30,100,100]);
@@ -111,7 +118,8 @@ test('projected logo follows the front surface without painting its reverse side
  const stamp={width:1,height:1,data:new Uint8ClampedArray([255,0,0,255])};
  const front={positions:new Float64Array([-.5,-.5,0,.5,-.5,0,.5,.5,0,-.5,.5,0]),uv:new Float64Array([0,1,.5,1,.5,0,0,0]),indices:new Float64Array([0,1,2,0,2,3])};
  const back={...front,uv:new Float64Array([.5,1,1,1,1,0,.5,0]),indices:new Float64Array([0,2,1,0,3,2])};
- projectOverlay(im,stamp,{enabled:true,position:[0,0,0],normal:[0,0,1],size:.5,rotation:0,opacity:1,depth:.02},[front,back]);
+ const context=meshContext([front,back]);
+ projectStamp(im,stamp,{clip:'projection',position:[0,0,0],normal:[0,0,1],size:.5,rotation:0,opacity:1,depth:.02},context,texturedFaces(context,[0]));
  assert.deepEqual(Array.from(im.data.slice((8*32+8)*4,(8*32+8)*4+4)),[255,0,0,255]);
  assert.deepEqual(Array.from(im.data.slice((8*32+24)*4,(8*32+24)*4+4)),[255,255,255,255]);
 });

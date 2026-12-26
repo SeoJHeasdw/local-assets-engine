@@ -32,7 +32,6 @@ import argparse
 import json
 import math
 import time
-import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 

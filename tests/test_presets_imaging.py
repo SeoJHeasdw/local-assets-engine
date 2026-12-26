@@ -58,7 +58,7 @@ def test_mesh_params_validate_choices():
     assert params.pop("meshModelConfig") == presets["mesh"]
     assert params.pop("backgroundRemovalConfig") == presets["backgroundRemoval"]
     assert params == {"meshModel": "trellis2", "pipelineType": "1024", "textureSize": 2048, "targetFaces": 1000000,
-                      "sizeMeters": 1.0, "meshSeed": 5, "audit": False,
+                      "sizeMeters": 1.0, "meshSeed": 5,
                       "gameFaces": 0, "gameTextureSize": 2048}
     with pytest.raises(PresetError):
         prepare_mesh_params({"meshModel": "trellis2", "pipelineType": "4096"}, load_presets())

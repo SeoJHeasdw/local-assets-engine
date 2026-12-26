@@ -74,8 +74,8 @@ class SystemSampler:
     process tree and macOS thermal pressure (the peak level and how many samples were heavy or worse).
 
     The footprint from ``time`` is one process's own peak and stays the stage's measurement. These
-    show whether the machine as a whole ran short (a 1024 model swapping on 36GB); they overlap with
-    the footprint and with each other, so they are never added together.
+    show whether the machine as a whole ran short (it swapped); they overlap with the footprint and
+    with each other, so they are never added together.
     """
 
     def __init__(self, interval: float | None = None):

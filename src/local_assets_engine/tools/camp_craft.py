@@ -229,7 +229,7 @@ def _moss(shop, name, center, radii, seed_turn=0.0) -> Part:
 
 def straw_nest(s: Shop) -> list[Part]:
     """A wound straw ring, a soft bed and rope lashings. The rim stays under the 0.3 m step."""
-    rng, parts = s.rng, []
+    parts = []
     a = np.linspace(0, math.tau, 30, endpoint=False)
     for k, (radius, z, wire) in enumerate(((0.63, 0.085, 0.092), (0.655, 0.18, 0.062))):
         path = np.stack([np.cos(a) * radius, np.sin(a) * radius, np.full_like(a, z)], axis=1)

@@ -147,7 +147,7 @@ def bench_rows(store: JobStore, limit: int = 10_000) -> list[dict[str, Any]]:
     for (name, label, conditions), stages in sorted(groups.items()):
         seconds = [stage["seconds"] for stage in stages]
         peaks = [stage["peakMemoryBytes"] for stage in stages if stage.get("peakMemoryBytes")]
-        # 기기 전체 메모리(단계 footprint와 겹치는 값). 36GB 안에서 버텼는지는 이것으로 본다.
+        # 기기 전체 메모리(단계 footprint와 겹치는 값). 기기 메모리 안에서 버텼는지는 이것으로 본다.
         systems = [stage["system"] for stage in stages if isinstance(stage.get("system"), dict)]
         swaps = [system["peakSwapBytes"] for system in systems if system.get("peakSwapBytes") is not None]
         free = [system["minFreePercent"] for system in systems if system.get("minFreePercent") is not None]

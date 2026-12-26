@@ -12,15 +12,15 @@ def test_model_choice_is_validated_and_snapshotted():
     from local_assets_engine.recipes.image import prepare_image_params
     presets = load_presets()
     params = prepare_image_params({"subject": "a traveler", "preset": "anime-character", "seed": 7,
-                                   "imageModel": "z-image-turbo", "imageModelConfig": {"command": "bad"}}, presets)
+                                   "imageModel": "flux2-klein-4b-bf16", "imageModelConfig": {"command": "bad"}}, presets)
     assert params["category"] == "anime" and not params["removeBackground"]
     assert params["canvas"] is None and params["pixelate"] is None
     presets["imageModels"][0]["steps"] = 100
-    assert params["imageModelConfig"]["steps"] == 9
+    assert params["imageModelConfig"]["steps"] is None
     args = build_image_command(params["imageModelConfig"], params, Path("out.png"))
-    assert str(args[0]).endswith("mflux-generate-z-image-turbo")
-    assert args[args.index("--model") + 1] == "z-image-turbo"
-    assert args[args.index("--steps") + 1] == "9"
+    assert str(args[0]).endswith("mflux-generate-flux2")
+    assert args[args.index("--model") + 1] == "flux2-klein-4b"
+    assert "--steps" not in args
     with pytest.raises(PresetError, match="이미지 모델"):
         prepare_image_params({"subject": "x", "imageModel": "unknown"}, presets)
 
@@ -39,10 +39,10 @@ def test_category_presets_keep_background_and_existing_defaults():
 
 
 def test_image_command_carries_every_seed_and_memory_option():
-    model = {"command": "mflux-generate-z-image-turbo", "quantize": 8, "mlxCacheLimitGb": 8, "lowRam": True}
+    model = {"command": "mflux-generate-flux2", "quantize": 8, "mlxCacheLimitGb": 8, "lowRam": True}
     params = {"prompt": "a sword", "width": 1024, "height": 768, "seeds": [7, 8]}
     args = [str(part) for part in build_image_command(model, params, Path("/tmp/out/candidate.png"))]
-    assert args[0].endswith("mflux-generate-z-image-turbo")
+    assert args[0].endswith("mflux-generate-flux2")
     assert args[args.index("--seed") + 1:args.index("--seed") + 3] == ["7", "8"]
     assert args[args.index("--width") + 1] == "1024" and args[args.index("--height") + 1] == "768"
     assert args[args.index("--quantize") + 1] == "8"

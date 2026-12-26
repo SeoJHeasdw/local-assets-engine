@@ -7,9 +7,6 @@ surfaces also need the official exporter's double-sided material contract.
 
 from __future__ import annotations
 
-import argparse
-from pathlib import Path
-
 import numpy as np
 
 EXPORT_MARKER = "local_assets_export"
@@ -46,44 +43,3 @@ def export_glb_with_texture(vertices, faces, uvs, base_color_img, mr_img=None,
     )
     mesh.export(str(output_path))
     return output_path
-
-
-def repair_legacy_glb(source: Path, output: Path) -> None:
-    """Re-export a known legacy KDTree raw file, keeping its baked images.
-
-    The recipe must establish provenance from the source job's log. This is
-    intentionally not an automatic correction for arbitrary glTF files.
-    """
-    import trimesh
-
-    if source.resolve() == output.resolve():
-        raise ValueError("원본 GLB를 덮어쓸 수 없습니다.")
-    scene = trimesh.load_scene(source, process=False)
-    if len(scene.geometry) != 1 or len(scene.graph.nodes_geometry) != 1:
-        raise ValueError("이전 KDTree 단일 메시 GLB만 복구할 수 있습니다.")
-    transform, name = scene.graph[scene.graph.nodes_geometry[0]]
-    if not np.allclose(transform, np.eye(4)):
-        raise ValueError("변환이 적용된 GLB는 이전 KDTree 원본이 아닙니다.")
-    mesh = scene.geometry[name]
-    if EXPORT_MARKER in mesh.metadata:
-        raise ValueError("이미 내보내기 보정이 적용된 GLB입니다.")
-    if mesh.visual.kind != "texture":
-        raise ValueError("복구할 기본색 텍스처와 UV가 없습니다.")
-    material = mesh.visual.material
-    if getattr(material, "baseColorTexture", None) is None:
-        raise ValueError("복구할 기본색 텍스처와 UV가 없습니다.")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    export_glb_with_texture(
-        mesh.vertices, mesh.faces, mesh.visual.uv,
-        np.asarray(material.baseColorTexture),
-        np.asarray(material.metallicRoughnessTexture) if material.metallicRoughnessTexture else None,
-        output,
-    )
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="기존 KDTree raw GLB 내보내기 보정")
-    parser.add_argument("--input", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    repair_legacy_glb(args.input, args.output)

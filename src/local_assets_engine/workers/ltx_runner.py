@@ -43,10 +43,10 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 try:
     from .model_cache import valid_safetensors
-    from .video_runner import Clock, key_frames, save_frame, to_bytes, verify_video
+    from .video_common import Clock, key_frames, save_frame, to_bytes, verify_video
 except ImportError:
     from model_cache import valid_safetensors
-    from video_runner import Clock, key_frames, save_frame, to_bytes, verify_video
+    from video_common import Clock, key_frames, save_frame, to_bytes, verify_video
 
 PROGRESS_PREFIX = "@@progress "
 PROGRESS_TOTAL = 1000

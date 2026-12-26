@@ -62,13 +62,6 @@ def sparse_grid(spec: Spec, voxel: float, block: int = 8) -> tuple[Array, Array,
     return field, lo, voxel
 
 
-def near_sdf(spec: Spec, p: Array) -> Array:
-    out = np.empty(len(p))
-    for rows, local in by_cells(spec, p):
-        out[rows] = local.sdf(p[rows])
-    return out
-
-
 def on_surface(spec: Spec, p: Array, limit: float) -> tuple[Array, Array]:
     """The surface point next to each p (moved ``limit`` at most) and the outward normal there."""
     points, normals = p.copy(), np.empty_like(p)

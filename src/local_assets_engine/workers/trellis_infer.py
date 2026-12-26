@@ -49,7 +49,6 @@ def run(script, arguments, output, model_revision=None, model_provenance=None, c
     # Only the upstream module's setup is needed; its main reduces the mesh
     # before it writes GLB. Surface conversion runs in another measured process.
     runpy.run_path(script, run_name="__local_assets_setup__")
-    import numpy as np
     import torch
     from PIL import Image
     from huggingface_hub import hf_hub_download

@@ -138,7 +138,7 @@ def build_image_command(model: dict[str, Any], p: dict[str, Any], output: Path) 
         args += ["--steps", str(model["steps"])]
     if model.get("quantize"):
         args += ["--quantize", str(model["quantize"])]
-    # 36GB를 다른 앱과 나눠 쓰므로 MLX 캐시를 묶어 최대 사용량을 낮춘다.
+    # 모델 설정이 MLX 캐시를 묶으면 최대 사용량이 낮아진다.
     if model.get("mlxCacheLimitGb"):
         args += ["--mlx-cache-limit-gb", str(model["mlxCacheLimitGb"])]
     if model.get("lowRam"):

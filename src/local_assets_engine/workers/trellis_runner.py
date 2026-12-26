@@ -141,7 +141,6 @@ def main() -> None:
     parser.add_argument("--generate-py", required=True)
     parser.add_argument("--birefnet", default="ZhengPeng7/BiRefNet")
     parser.add_argument("--birefnet-revision", required=True)
-    parser.add_argument("--audit-dir", default=None)
     parser.add_argument("--state-output", default=None)
     parser.add_argument("--model-revision", required=True)
     parser.add_argument("--model-pins", required=True)
@@ -207,10 +206,6 @@ def main() -> None:
             bind_checkpoint_loader(models, snapshot, "microsoft/TRELLIS.2-4B", provenance)
 
         trellis_infer.run(script, rest, args.state_output, args.model_revision, provenance, configure_models)
-    elif args.audit_dir:
-        import trellis_audit
-
-        trellis_audit.run(script, args.audit_dir)
     else:
         runpy.run_path(script, run_name="__main__")
 

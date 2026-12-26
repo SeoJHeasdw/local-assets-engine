@@ -30,16 +30,6 @@ def test_anything_else_keeps_the_original_message():
     assert explain_trellis_failure(failure("모델 파일이 깨졌습니다"), "Pixal3D").startswith("Pixal3D 생성이")
 
 
-def test_mesh_audit_is_opt_in_and_preserves_generation_settings():
-    values = {"meshModel": "trellis2", "meshSeed": 123, "targetFaces": 30000, "textureSize": 1024, "pipelineType": "512"}
-    baseline = prepare_mesh_params(values, load_presets())
-    audited = prepare_mesh_params({**values, "audit": True}, load_presets())
-    assert baseline["audit"] is False
-    assert audited == {**baseline, "audit": True}
-    with pytest.raises(PresetError):
-        prepare_mesh_params({"audit": "maybe"}, load_presets())
-
-
 def test_topology_and_face_budget_checks_become_warn_findings(tmp_path):
     from local_assets_engine.jobs import JobStore
     from local_assets_engine.recipes.base import Recipe

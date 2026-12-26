@@ -1036,7 +1036,6 @@ def lineup(out: Path, results: dict) -> Path:
     x = top = front = 0.0
     placed = []
     for name, info in results.items():
-        stem = info["name"]
         with bpy.data.libraries.load(str(out / name / "piece.blend")) as (src, dst):
             dst.objects = [n for n in src.objects if n.endswith(("LOD0", "_eyes_open")) or n == "Rig"]
         objs = [o for o in dst.objects if o is not None]

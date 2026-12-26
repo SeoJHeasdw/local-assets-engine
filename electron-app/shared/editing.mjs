@@ -84,23 +84,15 @@ export function frameLayout(frame, width, height) {
   return {turns, flipX:!!f.flipX, rw, rh, crop, pad, cw, ch, ow, oh};
 }
 
-// 회전된 공간의 정규화 좌표 ↔ 원본 정규화 좌표. 화면에서 찍은 위치를 원본에 남긴다.
+// 회전된 공간의 정규화 좌표 → 원본 정규화 좌표. 화면에서 찍은 위치를 원본에 남긴다.
 export function rotatedToSource(turns, flipX, a, b) {
   const x = flipX ? 1-a : a;
   return turns===1 ? [b, 1-x] : turns===2 ? [1-x, 1-b] : turns===3 ? [1-b, x] : [x, b];
-}
-export function sourceToRotated(turns, flipX, u, v) {
-  const [x, b] = turns===1 ? [1-v, u] : turns===2 ? [1-u, 1-v] : turns===3 ? [v, 1-u] : [u, v];
-  return [flipX ? 1-x : x, b];
 }
 export function outputToSource(frame, width, height, x, y) {
   const l = frameLayout(frame, width, height);
   const a = (l.crop.x + x*l.cw - l.pad)/l.rw, b = (l.crop.y + y*l.ch - l.pad)/l.rh;
   return rotatedToSource(l.turns, l.flipX, a, b);
-}
-export function sourceToOutput(frame, width, height, u, v) {
-  const l = frameLayout(frame, width, height), [a, b] = sourceToRotated(l.turns, l.flipX, u, v);
-  return [(a*l.rw - l.crop.x + l.pad)/l.cw, (b*l.rh - l.crop.y + l.pad)/l.ch];
 }
 
 export function frameImage(image, frame={}, {resize=true}={}) {
@@ -162,12 +154,6 @@ export function tonePixels(data, plan) {
     data[i+2]=clamp(((l+(b-l)*sat)-127.5)*contrast*bright+127.5*bright,0,255);
   }
   return data;
-}
-// 예전 설정(recolor)도 받는다. 색 교체는 원래 색에서 고르므로 밝기·대비보다 먼저 적용한다.
-export function adjustPixels(data, plan) {
-  const result = new Uint8ClampedArray(data);
-  if (plan.recolor?.enabled) recolorPixels(result, colorLayer(plan.recolor), null);
-  return tonePixels(result, plan);
 }
 
 // match: 고른 색과 가까운 픽셀만, fill: 영역 전체. 둘 다 원래 명암을 유지한다. mask(0..255)가 있으면 그 안에서만 바꾼다.
@@ -545,13 +531,6 @@ export function projectStamp(image, stamp, layer, context, faceList) {
     if (filled[q]) blendOver(image.data, ((y+by0)*width+x+bx0)*4, paint[q*4], paint[q*4+1], paint[q*4+2], paint[q*4+3]*opacity);
   }
   return image;
-}
-
-// 예전 호출(로고 하나, primitives 목록)과 테스트를 위한 얇은 감싸기.
-export function projectOverlay(image,stamp,placement,primitives) {
-  if(!stamp||!placement||placement.enabled===false||!placement.position)return image;
-  const context=meshContext(primitives);
-  return projectStamp(image, stamp, {clip:"projection", ...placement}, context, texturedFaces(context, [...new Set(primitives.map(p=>p.material??0))]));
 }
 
 // ---- 한 번에 적용 -------------------------------------------------------------------

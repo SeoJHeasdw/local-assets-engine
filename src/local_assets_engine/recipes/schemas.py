@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from ..presets import CAMERA_PARTS, default_mesh_model_id, image_models, mesh_models, video_models
+from ..presets import CAMERA_PARTS, default_mesh_model_id, image_models, mesh_models, video_frame_rule, video_models
 from ..uploads import ID_PATTERN as UPLOAD_ID
 from . import (building_kit, camp_kit, creature_kit, edit_asset, game_asset, image, market_kit, previz, scan_mesh, selftest,
                terrain_texture, tree, video)
@@ -104,7 +104,6 @@ def _mesh_outputs(presets: dict[str, Any]) -> Schema:
         "gameFaces": _integer(0, 1_000_000, defaults.get("gameFaces", 0), "0은 게임용 생략"),
         "gameTextureSize": _choice(mesh["textureSizes"], defaults.get("gameTextureSize", 2048)),
         "sizeMeters": _number(0.0, 1000.0, defaults["sizeMeters"], "가장 긴 변의 미터 크기. 0은 크기 유지"),
-        "audit": _boolean(False),
     }
 
 
@@ -137,7 +136,7 @@ def _video_inputs(presets: dict[str, Any]) -> Schema:
     if not models:
         return {}
     default = models[0]
-    size = f"모델의 sizeMultiple(Wan·H3 32, LTX 64)의 배수로 내린다. 가로×세로는 모델의 maxPixels({default['maxPixels']:,}) 이하"
+    size = f"모델의 sizeMultiple(LTX 64, H3 32)의 배수로 내린다. 가로×세로는 모델의 maxPixels({default['maxPixels']:,}) 이하"
     return {
         "videoModel": _choice([model["id"] for model in models], default["id"]),
         "videoQuality": _choice(
@@ -146,12 +145,10 @@ def _video_inputs(presets: dict[str, Any]) -> Schema:
             "LTX만. previz는 장면 크기 그대로, final은 같은 시드의 previz와 같은 장면을 가로·세로 2배로 다듬는다"),
         "width": _integer(256, 2048, description=f"장면 크기. 비우면 {default['width']}(세로 원본은 {default['height']}). {size}"),
         "height": _integer(256, 2048, description=f"장면 크기. 비우면 {default['height']}(세로 원본은 {default['width']}). {size}"),
-        "frames": _integer(5, max(model["maxFrames"] for model in models), default["frames"],
-                           "모델의 프레임 격자로 내린다: Wan 4k+1, LTX 8k+1, H3 17n+5(124부터, 5~15초). "
+        "frames": _integer(min(video_frame_rule(model)[1] for model in models), max(model["maxFrames"] for model in models), default["frames"],
+                           "모델의 프레임 격자로 내린다: LTX 8k+1, H3 17n+5(124부터, 5~15초). "
                            "고른 모델의 maxFrames 이하"),
-        "steps": _integer(1, 100, default["steps"], "LTX DFR·H3 HyperFlow는 모델 값만 받는다. H3는 2 이상"),
-        "guidance": _number(1.0, 20.0, default["guidance"], "LTX DFR·H3(CFG 증류)는 1.0(CFG 없음)만 받는다"),
-        "negativePrompt": _text(video.MAX_TEXT, "비우면 모델의 공식 부정 프롬프트. LTX DFR·H3는 받지 않는다"),
+        "steps": _integer(2, 100, default["steps"], "H3만 바꿀 수 있다. LTX DFR·H3 HyperFlow는 모델 값만 받는다"),
     }
 
 
@@ -179,11 +176,6 @@ def _image_to_3d(presets: dict[str, Any]) -> Schema:
     return _object({**_image_source(), "name": _text(description="imagePath로 넣을 때의 제목"),
                     "removeBackground": _boolean(True, "알파가 없는 이미지의 배경을 먼저 지운다"),
                     **_mesh_inputs(presets)}, anyOf=_one_of_keys("uploadId", "source", "imagePath"))
-
-
-def _repair_mesh(_presets: dict[str, Any]) -> Schema:
-    return _object({"source": _source("완료된 이전 KDTree 메시. 시드·해상도·면 수·크기는 원본 값을 쓴다")},
-                   required=["source"])
 
 
 def _refine_mesh(presets: dict[str, Any]) -> Schema:
@@ -453,7 +445,6 @@ SCHEMAS: dict[str, Callable[[dict[str, Any]], Schema]] = {
     "image": _image,
     "text-to-3d": _text_to_3d,
     "image-to-3d": _image_to_3d,
-    "repair-mesh": _repair_mesh,
     "refine-mesh": _refine_mesh,
     "game-asset": _game_asset,
     "building-kit": _building_kit,

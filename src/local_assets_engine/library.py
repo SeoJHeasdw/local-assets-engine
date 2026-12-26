@@ -24,7 +24,7 @@ CATEGORY_LABELS = {
     "previews": "미리보기·검수", "intermediate": "중간 파일", "records": "작업 기록", "other": "기타",
 }
 RELATION_LABELS = {
-    "edit-asset": "편집", "refine-mesh": "원본 재구성", "repair-mesh": "복구",
+    "edit-asset": "편집", "refine-mesh": "원본 재구성",
     "image-to-3d": "3D 변환", "text-to-3d": "3D 변환",
     "image-to-video": "영상 변환", "text-to-video": "영상 변환",
 }

@@ -1,6 +1,6 @@
 """Single-lane job runner.
 
-Heavy models share 36GB of unified memory, so exactly one job runs at a time.
+Heavy models share one unified memory, so exactly one job runs at a time.
 Each stage records wall time and the peak memory footprint of its processes.
 """
 

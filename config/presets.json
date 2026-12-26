@@ -16,19 +16,6 @@
   },
   "imageModels": [
     {
-      "id": "z-image-turbo",
-      "label": "Z-Image Turbo",
-      "command": "mflux-generate-z-image-turbo",
-      "modelArg": "z-image-turbo",
-      "repo": "Tongyi-MAI/Z-Image-Turbo",
-      "license": "Apache-2.0",
-      "hint": "실사 비교용 선택지 · 현재 장비에서 더 오래 걸리고 메모리를 더 사용",
-      "steps": 9,
-      "quantize": 8,
-      "mlxCacheLimitGb": 8,
-      "lowRam": false
-    },
-    {
       "id": "flux2-klein-4b-bf16",
       "label": "FLUX.2 klein 4B (bf16)",
       "command": "mflux-generate-flux2",
@@ -40,20 +27,6 @@
       "steps": null,
       "quantize": null,
       "mlxCacheLimitGb": null,
-      "lowRam": false
-    },
-    {
-      "id": "flux2-klein-4b",
-      "label": "FLUX.2 klein 4B (8-bit)",
-      "command": "mflux-generate-flux2",
-      "modelArg": "flux2-klein-4b",
-      "hint": "36GB 장비 시절 기본 · 8-bit 양자화로 나뭇결이 잉크 선처럼 거칠어진다",
-      "repo": "black-forest-labs/FLUX.2-klein-4B",
-      "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
-      "license": "Apache-2.0",
-      "steps": null,
-      "quantize": 8,
-      "mlxCacheLimitGb": 8,
       "lowRam": false
     }
   ],
@@ -1247,65 +1220,6 @@
     }
   },
   "videoModels": [
-    {
-      "id": "wan2.2-ti2v-5b",
-      "label": "Wan2.2 TI2V 5B",
-      "hint": "원본 50스텝·CFG 5. 통째 복원이라 36GB에서는 스왑을 타며 5초에 2시간 넘게",
-      "repo": "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
-      "revision": "b8fff7315c768468a5333511427288870b2e9635",
-      "license": "Apache-2.0",
-      "runtime": "diffusers",
-      "dtype": "bfloat16",
-      "vaeDtype": "float32",
-      "width": 1280,
-      "height": 704,
-      "maxPixels": 901120,
-      "frames": 121,
-      "maxFrames": 121,
-      "fps": 24,
-      "steps": 50,
-      "guidance": 5.0,
-      "maxSequenceLength": 512,
-      "negativePrompt": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走",
-      "encode": {
-        "codec": "libx264",
-        "crf": 16,
-        "preset": "slow",
-        "pixelFormat": "yuv420p"
-      }
-    },
-    {
-      "id": "wan2.2-ti2v-5b-tiled",
-      "label": "Wan2.2 TI2V 5B (타일 복원)",
-      "hint": "원본과 같은 50스텝·CFG 5. 복원만 화면 높이의 세로 띠 3개로 나눠 36GB 안에서",
-      "repo": "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
-      "revision": "b8fff7315c768468a5333511427288870b2e9635",
-      "license": "Apache-2.0",
-      "runtime": "diffusers",
-      "dtype": "bfloat16",
-      "vaeDtype": "float32",
-      "vaeTiling": {
-        "tile": 704,
-        "overlap": 320
-      },
-      "mpsHighWatermarkRatio": 1.0,
-      "width": 1280,
-      "height": 704,
-      "maxPixels": 901120,
-      "frames": 121,
-      "maxFrames": 121,
-      "fps": 24,
-      "steps": 50,
-      "guidance": 5.0,
-      "maxSequenceLength": 512,
-      "negativePrompt": "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走",
-      "encode": {
-        "codec": "libx264",
-        "crf": 16,
-        "preset": "slow",
-        "pixelFormat": "yuv420p"
-      }
-    },
     {
       "id": "minimax-h3",
       "label": "MiniMax H3 33B",

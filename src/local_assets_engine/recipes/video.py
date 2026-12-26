@@ -1,10 +1,9 @@
-"""Video recipes: a first frame and a prompt → one clip (LTX-2.5, MiniMax H3 or Wan2.2 TI2V).
+"""Video recipes: a first frame and a prompt → one clip (LTX-2.5 or MiniMax H3).
 
 ``text-to-video`` draws the first frame with the image model, the same concept
 step as ``text-to-3d``, then animates it. ``image-to-video`` starts from an
 existing image. Both run the chosen model in its own environment through its
-worker (``ltx_runner``, ``h3_runner``, ``video_runner``) under the measured
-stage runner.
+worker (``ltx_runner``, ``h3_runner``) under the measured stage runner.
 
 The first frame fixes the composition, so shot size and angle go into the
 concept prompt as well as the video prompt; camera movement only makes sense
@@ -25,7 +24,7 @@ from PIL import Image
 
 from .. import imaging
 from ..measure import PROGRESS_PREFIX, StageFailed, is_gpu_busy, parse_progress, was_killed
-from ..paths import h3_python, ltx_python, video_python
+from ..paths import h3_python, ltx_python
 from ..presets import (CAMERA_PARTS, PresetError, build_prompt, find_preset, find_video_model, snap_frames,
                        video_frame_rule, video_multiples, video_quality)
 from .base import Recipe, bool_param, float_param, int_param, seed_param
@@ -35,7 +34,6 @@ if TYPE_CHECKING:
     from ..jobs import JobStore
     from ..runner import JobContext
 
-WORKER = Path(__file__).resolve().parents[1] / "workers" / "video_runner.py"
 LTX_WORKER = Path(__file__).resolve().parents[1] / "workers" / "ltx_runner.py"
 H3_WORKER = Path(__file__).resolve().parents[1] / "workers" / "h3_runner.py"
 # 증류 모델의 정해진 일정. dfr: LTX-2.5 절반 해상도 8스텝 + 디테일 3스텝,
@@ -108,7 +106,7 @@ def prepare_video_params(params: dict[str, Any], presets: dict[str, Any], *, por
     size_multiple, _ = video_multiples(model)
     width = int_param(params, "width", default_width, 256, 2048)
     height = int_param(params, "height", default_height, 256, 2048)
-    # Wan은 VAE 16배 × 패치 2라 32의 배수, LTX DFR은 1단계가 절반 해상도라 64의 배수만 그대로 쓴다.
+    # H3는 VAE 16배 × 패치 2라 32의 배수, LTX DFR은 1단계가 절반 해상도라 64의 배수만 그대로 쓴다.
     # 파이프라인이 몰래 줄이지 않게 여기서 내린다.
     width, height = width - width % size_multiple, height - height % size_multiple
     if width * height > model["maxPixels"]:
@@ -160,9 +158,7 @@ def environment(runtime: str) -> tuple[Path, str]:
     """The runtime's own Python and the script that makes it."""
     if runtime == "ltx-2":
         return ltx_python(), "scripts/setup_ltx.sh"
-    if runtime == "minimax-h3":
-        return h3_python(), "scripts/setup_h3.sh"
-    return video_python(), "scripts/setup_video.sh"
+    return h3_python(), "scripts/setup_h3.sh"
 
 
 def video_progress(line: str) -> tuple[float | None, str | None] | None:
@@ -188,8 +184,7 @@ def explain_video_failure(failure: StageFailed) -> str:
 def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
               concept_asset_id: str | None = None) -> dict[str, Any]:
     model = p["videoModelConfig"]
-    runtime = model.get("runtime", "diffusers")
-    ltx = runtime == "ltx-2"
+    runtime = model["runtime"]
     python, script = environment(runtime)
     if not python.exists():
         raise RuntimeError(f"영상 엔진이 설치되지 않았습니다. docs/SETUP.md의 {script}를 실행하세요.")
@@ -212,7 +207,7 @@ def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
         "outputDir": str(video_dir), "result": str(video_dir / "result.json"),
     }
     size = f"{output_width}×{output_height} · {p['frames']}프레임 · {p['steps']}스텝"
-    if ltx:
+    if runtime == "ltx-2":
         quality = video_quality(model, p.get("videoQuality"))
         size += f" · {quality['label']}"
         request.update(files=model["files"], detailingLora=model["detailingLora"],
@@ -220,7 +215,7 @@ def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
         # 공식 DFR 파이프라인은 모델을 차례로 올리고 내리며 복원까지 한 번에 한다. 한 측정 단계다.
         worker = LTX_WORKER
         stages = (("video", f"영상 생성 ({model['label']})", None, size),)
-    elif runtime == "minimax-h3":
+    else:
         request.update(steps=p["steps"], stepLora=model.get("stepLora"))
         worker = H3_WORKER
         # 33B 영상 모델과 32B 문장 인코더가 메모리에 함께 들어가지 않는다. 단계마다 새 프로세스라
@@ -230,21 +225,6 @@ def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
              "Qwen3-VL 32B" + (" · 첫 프레임 VAE" if input_path else "")),
             ("video", f"영상·소리 생성 ({model['label']})", "denoise", size),
             ("video-decode", f"프레임·소리 복원 ({model['label']})", "decode", "타일 복원 · AAC"),
-        )
-    else:
-        request.update(
-            dtype=model.get("dtype"), vaeDtype=model.get("vaeDtype"), negativePrompt=p["negativePrompt"],
-            steps=p["steps"], guidance=p["guidance"],
-            maxSequenceLength=model.get("maxSequenceLength", 512),
-            vaeTiling=model.get("vaeTiling"), mpsHighWatermarkRatio=model.get("mpsHighWatermarkRatio"))
-        worker = WORKER
-        # 복원은 새 프로세스에서 한다. 같은 프로세스에서 DiT를 내려도 MPS 메모리 약 8.5GiB가 남아
-        # VAE가 다시 쓰지 못했다. 단계마다 시간·최대 메모리가 따로 남는다.
-        stages = (
-            ("video", f"영상 생성 ({model['label']})", "denoise", size),
-            ("video-decode", f"프레임 복원 ({model['label']})", "decode",
-             f"{model['vaeTiling']['tile']}px 타일·겹침 {model['vaeTiling']['overlap']}px" if model.get("vaeTiling")
-             else "통째 복원"),
         )
     request_path = video_dir / "request.json"
     request_path.write_text(json.dumps(request, ensure_ascii=False, indent=2), "utf-8")
@@ -266,8 +246,7 @@ def run_video(ctx: "JobContext", p: dict[str, Any], *, image: Path | None,
             "mode": result["mode"], "pipeline": result["model"].get("pipeline"),
             "scheduler": result["model"].get("scheduler"), "flowShift": result["model"].get("flowShift"),
             "sampler": result["model"].get("sampler"),
-            "vaeTiling": result["model"].get("vaeTiling"), "runtime": runtime,
-            "workflow": result["model"].get("workflow"),
+            "runtime": runtime, "workflow": result["model"].get("workflow"),
             "detailingLora": result["model"].get("detailingLora"), "stepLora": result["model"].get("stepLora"),
             "audio": result.get("audio"),
             "videoQuality": p.get("videoQuality"), "spatialUpscalings": result["model"].get("spatialUpscalings"),
