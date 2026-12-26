@@ -21,3 +21,4 @@
 | 2026-12-24 | HyperFlow 8스텝 선택지 연결. `market-kit` 형상·질감을 새로 만들고 첫 판 제거 |
 | 2026-12-25 | `camp-kit` 추가. 크리처 질감·표정, `matchInput` 기본 켬, 먼 거리 단계와 건축 키트 LOD1 |
 | 2026-12-26 | Wan2.2, Z-Image Turbo, FLUX.2 klein 8-bit, `repair-mesh`, 진단용 `audit` 옵션 제거. 문서를 현재 결정·측정·이력·남은 일로 분리 |
+| 2026-12-27 | 3D 모델은 Pixal3D로 고정하고 출시 전에 한 번만 다시 조사하기로 결정. Direct3D-V3 1.1은 그때 비교하도록 보류 |

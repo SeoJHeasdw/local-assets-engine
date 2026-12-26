@@ -77,11 +77,35 @@ FLUX 3는 5.6B 변환기(bf16 약 11.1GB)와 Qwen3-VL-4B 문장 인코더(Apache
 | Stable Fast 3D, SPAR3D | 보류 | 공식 MPS 지원. Stability Community License의 매출 조건 원문 미확인 |
 | Step1X-3D, Direct3D-S2, UniRig | 보류 | 라이선스는 가능하나 CUDA 전용 커널이라 Mac 실행 근거가 없다 |
 | TripoSR, TripoSG | 보류 | MIT. 품질이 낮거나 형상만 생성하고 MPS 동작이 검증되지 않았다 |
+| Direct3D-V3 1.1 | 보류(출시 전 재조사 때 비교) | 코드·가중치 MIT. 거친 메시의 형상을 다듬는 모델이라 Pixal3D를 대신하지 않고 뒤에 붙는다. 텍스처는 기본색만 나온다. Mac용 MLX 이식판이 있으나 직접 돌려 보지 않았다 |
+| Hi3D v1.0 | 보류 | 형상만 다듬고 CUDA가 필요하다 |
+| 가우시안 출력(TRELLIS-3DGS, IDOL) | **기각** | 표면이 없어 `game-asset` 굽기에 넣을 수 없다. TRELLIS-3DGS는 1세대 TRELLIS의 결과를 가우시안으로 뽑은 것이다 |
+
+모델 교체 시점(2026-12-27 사용자 승인):
+
+- 개발 중에는 Pixal3D로 고정한다. 필요한 에셋을 만들 수 없을 때만 예외로 다른 모델을 검토한다.
+- 게임의 에셋 목록이 확정되면 공개 모델을 한 번 다시 조사한다. 형상이 바뀌면 충돌 영역, 손에 쥐는 위치, LOD, 성능을 다시
+  확인해야 하므로 마지막 성능 점검보다 앞에 둔다.
+- 같은 입력으로 몇 개만 비교하고, 게임 화면에서 차이가 보이는 에셋만 바꾼다.
+
+Direct3D-V3를 시험할 때 기본 실행에 딸려 오는 다음 구성은 쓰지 않는다. 거친 메시는 Pixal3D 결과를 넣는다.
+
+- VecShape: 한국을 제외하는 FlashVDM 라이선스의 코드가 들어 있다.
+- Qwen-Image-2.1-Turbo(입력 그림을 노멀맵으로 바꾸는 단계): 비상업 연구용이다.
+- nvdiffrast(기본색 굽기): 비상업용이다.
 
 출처(2026-09-16): [trellis-mac](https://github.com/shivampkumar/trellis-mac),
 [TRELLIS.2-4B](https://huggingface.co/microsoft/TRELLIS.2-4B),
 [Hunyuan3D-2.1 LICENSE](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1/blob/main/LICENSE),
 [Roblox Cube LICENSE](https://github.com/Roblox/cube/blob/main/LICENSE).
+
+출처(2026-12-27): [Direct3D-V3 1.1 모델 카드](https://huggingface.co/wushuang98/Direct3D-V3-1.1),
+[Direct3D-V3 LICENSE](https://github.com/DreamTechAI/Direct3D-V3/blob/main/LICENSE),
+[VecShape NOTICE](https://github.com/DreamTechAI/VecShape/blob/main/NOTICE),
+[nvdiffrast LICENSE](https://github.com/NVlabs/nvdiffrast/blob/main/LICENSE.txt),
+[direct3d-mlx](https://github.com/cagdasmert/direct3d-mlx),
+[Hi3D v1.0](https://huggingface.co/hi3d-official/Hi3Dv1.0), [IDOL](https://huggingface.co/speridlabs/idol),
+[3D Arena 논문](https://arxiv.org/abs/2506.18787).
 
 ### Pixal3D
 
