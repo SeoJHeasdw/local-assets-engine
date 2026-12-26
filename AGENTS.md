@@ -6,14 +6,14 @@
 2. `npm run doctor`로 지금 만들 수 있는 것과 빠진 준비물을 확인한다.
 3. 작업 트리의 기존 수정을 보존한다. 구조·코드 변경 후 `npm run check`를 실행한다.
 
-이 저장소는 javis의 생산물 모듈이다. M4 Max 36GB에서 유료 API·구독 없이 게임용 2D
+이 저장소는 javis의 생산물 모듈이다. M5 Ultra 96GB에서 유료 API·구독 없이 게임용 2D
 에셋과 3D 메시, 짧은 영상을 만든다. 형제 프로젝트 `edu/local-tts-engine`의 구조와 검사 방식을 따른다.
 엔진 Python은 3.13(`.venv`), TRELLIS는 별도 3.11 환경(`engines/trellis-mac/.venv`),
-영상 모델은 별도 3.13 환경(`engines/video/.venv`)이다.
+영상 모델은 모델별 3.13 환경(`engines/ltx-2/.venv`, `engines/minimax-h3/.venv`)이다.
 
 ## 생성·검수 정책
 
-- 무거운 작업은 한 줄로 하나씩 실행한다. 통합 메모리 36GB에서 이미지 모델·TRELLIS·영상 모델을
+- 무거운 작업은 한 줄로 하나씩 실행한다. 통합 메모리 96GB에서도 이미지 모델·3D 모델·영상 모델을
   동시에 올리지 않는다. 앱·CLI·javis 요청은 모두 같은 엔진 줄을 쓴다.
 - 모든 생성 단계는 별도 프로세스로 `/usr/bin/time -l` 아래에서 돌고, 소요 시간과 최대
   메모리를 `job.json`에 남긴다. 측정을 우회하는 실행 경로를 만들지 않는다. 이 기록이
@@ -46,4 +46,6 @@
 
 사용자에게는 한국어로 결론부터 간결하게 보고한다.
 README는 사용법, ARCHITECTURE는 구조·데이터 계약, DECISIONS는 채택·기각 근거와
-라이선스, SETUP은 사용자가 직접 할 준비를 소유한다. 같은 설명을 여러 문서에 쌓지 않는다.
+라이선스, MEASUREMENTS는 성능 실측, HISTORY는 변경 한 줄 이력, ROADMAP은 남은 일,
+SETUP은 사용자가 직접 할 준비를 소유한다. 같은 설명을 여러 문서에 쌓지 않는다. 결정이 바뀌면
+DECISIONS는 그 자리에서 고쳐 지금 결정만 남기고, HISTORY에 한 줄을 더한다.

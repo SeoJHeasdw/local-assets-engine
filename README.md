@@ -1,10 +1,8 @@
 # Local Assets Engine
 
 javis의 생산물 모듈이다. Apple Silicon Mac에서 유료 API나 구독 없이 게임용 2D 에셋,
-실사·애니 이미지와 3D 메시를 만든다. 현재 환경은 M4 Max 36GB다. 로그인·승인처럼 사용자가 직접 할 준비와
-2D 모델 선택은 [SETUP](docs/SETUP.md)에 있다.
-
-다음 개선 후보와 남은 검증 항목은 [IMPROVEMENTS](docs/IMPROVEMENTS.md)에 정리했다.
+실사·애니 이미지, 3D 메시, 짧은 영상을 만든다. 현재 환경은 M5 Ultra 96GB다. 로그인·승인·가중치처럼 사용자가
+직접 할 준비는 [SETUP](docs/SETUP.md), 남은 확인과 후보는 [ROADMAP](docs/ROADMAP.md)에 있다.
 
 ## 실행과 검사
 
@@ -20,8 +18,8 @@ npm run bench     # 단계별 소요 시간, 최대 메모리, 기기 스왑 최
 | 레시피 | 흐름 | 결과 |
 | --- | --- | --- |
 | `image` | 설명 → 이미지 후보 → 선택한 종류에 따라 배경 제거·캔버스 맞춤·픽셀화 | 배경 포함 또는 투명 PNG 후보 |
-| `text-to-3d` | 설명 → 컨셉 이미지 → TRELLIS.2 원본 → 표면 재구성 → PBR | 품질본 GLB, 여섯 방향·형상·조명 검수판 |
-| `image-to-3d` | 고른 이미지 → TRELLIS.2 원본 → 표면 재구성 → PBR | 품질본 GLB, 여섯 방향·형상·조명 검수판 |
+| `text-to-3d` | 설명 → 컨셉 이미지 → 3D 모델 원본 → 표면 재구성 → PBR | 품질본 GLB, 여섯 방향·형상·조명 검수판 |
+| `image-to-3d` | 고른 이미지 → 3D 모델 원본 → 표면 재구성 → PBR | 품질본 GLB, 여섯 방향·형상·조명 검수판 |
 | `refine-mesh` | 저장된 생성 원본 → 출력 설정을 바꿔 표면·PBR 재구성 | 모델 추론 없이 새 품질본 |
 | `game-asset` | 완성된 품질본 → 삼각형 예산까지 줄이기·UV → 품질본에서 노멀·색·거칠기·금속성·AO 굽기 | 게임용 GLB·FBX와 PNG 맵, 품질본과 나란히 비교·검수판·화면 크기별 비교 |
 | `building-kit` | CC0 나무 스캔 → 트림 시트 한 장 → 게임 격자에 맞춘 바닥·벽·문·창·지붕·계단·난간·울타리 10종 | 부품별 FBX·GLB, 공용 PNG 맵, 조립한 집 렌더와 콘셉트 비교 |
@@ -33,20 +31,18 @@ npm run bench     # 단계별 소요 시간, 최대 메모리, 기기 스왑 최
 | `tree` | CC0 껍질·잎 스캔 → 잔가지 렌더로 잎 아틀라스 → 절차 줄기·가지 → LOD0·1·2 카드, 수관 노멀, 바람 정점색 → 빌보드·그루터기 | LOD FBX·빌보드 FBX·그루터기 FBX, 껍질·잎·빌보드 PNG, LOD 줄·바람 검수판 |
 | `edit-asset` | 색상·재질·로고·문구·2D 구성 편집 → 새 버전 저장 | 원본을 보존한 PNG·GLB |
 | `import-image` | 로컬 이미지 가져오기 | 편집하거나 3D로 만들 이미지 |
-| `repair-mesh` | 이전 KDTree 원본의 UV·위쪽 축·양면 표시 보정 → Blender 정리 → gltfpack | 새 작업의 복구 GLB |
 | `previz` | 완성된 메시·회색 대역 배치 → 샷 프리셋을 카메라 값으로 풀기 → 스케치 렌더 | 샷별 애니매틱·깊이·윤곽과 샷 값 |
 | `text-to-video` | 설명 → 컨셉 이미지(첫 프레임) → LTX-2.5 DFR(미리보기 1080p, 최종 2배) | 소리가 든 5초 MP4, 첫·가운데·끝 프레임 |
 | `image-to-video` | 고른 이미지(첫 프레임) → LTX-2.5 DFR(미리보기 1080p, 최종 2배) | 소리가 든 5초 MP4, 첫·가운데·끝 프레임 |
 
-이미지 기본 모델은 FLUX 3 Image Klein bf16(선택: FLUX.2 klein 4B, Z-Image Turbo), 배경 제거는 BiRefNet, 3D는 Pixal3D 1024 cascade(TRELLIS.2 Mac 포트 위, 선택: TRELLIS.2), 프리비즈
-스케치는 Blender EEVEE, 영상은 LTX-2.5 22B(Lightricks 공식 DFR·MPS, 선택: Wan2.2 TI2V 5B)다. 종류 프리셋(아이템 아이콘, 캐릭터 스프라이트, 픽셀 아트, UI 요소,
+이미지 기본 모델은 FLUX 3 Image Klein bf16(선택: FLUX.2 klein 4B), 배경 제거는 BiRefNet, 3D는 Pixal3D 1024 cascade(TRELLIS.2 Mac 포트 위, 선택: TRELLIS.2), 프리비즈
+스케치는 Blender EEVEE, 영상은 LTX-2.5 22B(Lightricks 공식 DFR·MPS, 선택: MiniMax H3, HyperFlow 8스텝)다. 종류 프리셋(아이템 아이콘, 캐릭터 스프라이트, 픽셀 아트, UI 요소,
 배경, 3D 소품)과 샷 프리셋(게임 트레일러), 프리비즈 대역(사람, 승용차, 벽, 건물), 모델·기본값은
 `config/presets.json`에서 고친다.
 자동 검사(물체 유무, 면적, 가장자리 닿음)는 참고 신호다. 고르는 것은 사람이 한다(후보 비교·즐겨찾기).
 
 프리비즈는 연출을 먼저 확정하는 단계다. 산출물은 그림이 아니라 카메라 위치·목표·렌즈·
-움직임·길이 같은 **샷 값**이고, 그 값이 나중에 만들 영상 생성의 입력이 된다.
-자세한 방향은 [PREVIZ](docs/PREVIZ.md)에 있다.
+움직임·길이 같은 **샷 값**이다.
 
 ```bash
 # 완성된 3D 에셋 하나로 게임 트레일러 6컷 프리비즈 만들기 (약 20초)
@@ -123,9 +119,9 @@ curl -s localhost:47831/api/jobs/<작업 ID>
 .venv/bin/python -m local_assets_engine run image \
   --params '{"preset":"anime-character","subject":"an adult traveler in a blue cloak","count":1,"seed":42}'
 
-# 실사 제품 사진, Z-Image Turbo로 비교
+# 실사 제품 사진, FLUX.2 klein 4B로 비교
 .venv/bin/python -m local_assets_engine run image \
-  --params '{"preset":"photo-product","imageModel":"z-image-turbo","subject":"a green ceramic teapot","count":1,"seed":42}'
+  --params '{"preset":"photo-product","imageModel":"flux2-klein-4b-bf16","subject":"a green ceramic teapot","count":1,"seed":42}'
 ```
 
 `.venv/bin/python -m local_assets_engine run <레시피> --params '<JSON>'`은 엔진이 떠 있으면
@@ -200,15 +196,6 @@ curl -s localhost:47831/api/jobs/<작업 ID>
 ```
 
 예전 에셋 중 원본 NPZ가 없는 것은 입력 이미지로 새로 생성해야 전체 개선이 적용된다.
-아래 `repair-mesh`는 예전 표시·UV 오류만 복구하며 손실된 형태를 복원하지 못한다.
-원본과 즐겨찾기 등 정리 상태는 보존하고, 보관함에 새 에셋을 만든다. 이미 보정된 결과나
-Metal 경로의 결과에는 적용하지 않는다. 떠 있는 엔진이 이전 코드라면 진행 작업이 끝난 뒤 앱이 묻는 다시 시작을
-고르거나 `stop-engine`으로 끄고 다시 띄워 새 레시피를 불러온다.
-
-```bash
-.venv/bin/python -m local_assets_engine run repair-mesh \
-  --params '{"source": {"jobId": "<기존 3D 작업 ID>", "assetId": "a02"}}'
-```
 
 영상은 첫 프레임에서 시작한다. 구도(샷 크기·앵글)는 첫 프레임과 영상 설명에, 카메라 움직임은 영상 설명에만
 들어간다. 작업의 `params.videoPrompt`와 영상 에셋의 `meta.prompt`가 모델에 실제로 보낸 문장이다. 고쳐서 다시
@@ -223,8 +210,9 @@ Metal 경로의 결과에는 적용하지 않는다. 떠 있는 엔진이 이전
 | `previz`(기본) | 장면 크기 그대로. 73프레임 약 4분, 최대 약 50GiB | 움직임·구도를 고르는 판 |
 | `final` | 가로·세로 2배(기본 3840×2176). 같은 장면에 최종 크기 디테일을 한 번 더. 73프레임 약 17분, 최대 약 80GiB | 고른 컷의 납품본 |
 
-LTX를 쓸 수 없는 작업에는 Wan2.2 원본 50스텝 `"videoModel":"wan2.2-ti2v-5b-tiled"`(복원만 타일)나
-`"wan2.2-ti2v-5b"`를 고른다. 준비는 [SETUP](docs/SETUP.md)의 5·6단계다.
+장소·카메라·인물을 문장대로 지키는 것이 중요하면 `"videoModel":"minimax-h3"`(10초 약 100분)나 8스텝
+`"minimax-h3-hyperflow"`(10초 약 20분)를 고른다.
+준비는 [SETUP](docs/SETUP.md)의 5·6단계다.
 
 ```bash
 # 설명 → 컨셉 이미지 → 영상. 가까이·아래에서 올려다보며 다가가기
@@ -259,8 +247,8 @@ LTX를 쓸 수 없는 작업에는 Wan2.2 원본 50스텝 `"videoModel":"wan2.2-
 | `config/presets.json` | 모델, 종류 프리셋, 3D 기본값, 프리비즈 샷 프리셋·대역, 영상 카메라 선택지 |
 | `scripts/` | TRELLIS·영상 환경 설치, UV용 xatlas 빌드·패치, 앱 구조 검사 |
 | `tests/` | Python 테스트와 `tests/electron/` 앱 테스트 |
-| `docs/` | 구조·데이터 계약, 채택 근거, 수동 준비 |
-| `engines/` | 외부 엔진 클론, 영상 환경, UV용 xatlas 빌드. Git에서 제외하고 `scripts/setup_trellis.sh`·`setup_video.sh`·`setup_xatlas.sh`가 만든다 |
+| `docs/` | 구조·데이터 계약, 화면 규칙, 결정 근거, 측정 기록, 변경 이력, 남은 일, 수동 준비 |
+| `engines/` | 외부 엔진 클론, 영상 환경, UV용 xatlas 빌드. Git에서 제외하고 `scripts/setup_*.sh`가 만든다 |
 
 ## 로컬 데이터
 

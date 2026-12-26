@@ -16,8 +16,8 @@
 | `src/local_assets_engine/workers/trellis_runner.py` | TRELLIS 환경에서 generate.py를 감싸 실행 |
 | `src/local_assets_engine/workers/trellis_infer.py`, `mesh_extract.py` | 감축 전 형상·복셀 PBR 저장, 동일 결과의 벡터화 연결 추출 |
 | `src/local_assets_engine/workers/quality_*.py` | 원본 표면 재구성, 형상 오차 제한 감축, 최종 UV·PBR 굽기 |
-| `src/local_assets_engine/workers/gltf_export.py` | 좌표·UV·PBR GLB 계약, 이전 KDTree 원본 복구 |
-| `src/local_assets_engine/workers/video_runner.py` | 영상 환경에서 선택 모델 Wan2.2 TI2V(원본 일정, 타일 복원 옵션)를 diffusers(MPS)로 실행, 파이프라인에 보낸 값 기록 |
+| `src/local_assets_engine/workers/gltf_export.py` | 좌표·UV·PBR GLB 계약 |
+| `src/local_assets_engine/workers/video_common.py` | 두 영상 실행기의 공용 함수: 프레임 8비트 변환, 대표 프레임, MP4 재디코드 검사, 시간 기록 |
 | `src/local_assets_engine/workers/ltx_runner.py` | LTX 환경에서 기본 모델 LTX-2.5를 Lightricks 공식 DFR 파이프라인(MPS)으로 실행(미리보기·최종 2배), 파이프라인에 보낸 값 기록 |
 | `src/local_assets_engine/workers/h3_runner.py` | H3 환경에서 선택 모델 MiniMax H3(영상·소리)를 diffusers Modular 파이프라인(MPS)으로 세 단계에 나눠 실행, 파이프라인에 보낸 값 기록 |
 | `src/local_assets_engine/uploads.py` | 20MB·1,677만 픽셀 이하 로컬 이미지 가져오기, 경로 없는 ID |
@@ -46,7 +46,6 @@ javis · CLI   ──HTTP───▶        │
      ┌──────────────┬───────────┴────────┬─────────────────────────┬─────────────────┐
   mflux 이미지   tools.remove_bg     workers/trellis_runner     tools.blender_post   gltfpack
   (.venv)        (.venv, torch MPS)  (trellis-mac/.venv 3.11)   (.venv, bpy)
-     ├─ workers/video_runner (engines/video/.venv 3.13, diffusers · torch MPS)
      ├─ workers/ltx_runner (engines/ltx-2/.venv 3.13, 공식 LTX-2 코드 · torch MPS)
      └─ workers/h3_runner (engines/minimax-h3/.venv 3.13, diffusers Modular · torch MPS)
 ```
@@ -106,8 +105,8 @@ javis · CLI   ──HTTP───▶        │
 - 화면의 `../shared/x.mjs` import는 URL에서 `/shared/x.mjs`가 된다. model-viewer는
   `/vendor/model-viewer.min.js`로 제공하며 없으면 3D 미리보기만 빠진다.
 - `workers/`는 TRELLIS·영상 환경에서 실행되므로 `local_assets_engine`을 import하지 않는다. 엔진의 doctor는
-  `video_runner`·`ltx_runner`·`h3_runner`의 표준 라이브러리 함수(`missing_weight_files`, `missing_files`)만 가져다 쓰고, torch·diffusers·LTX
-  패키지는 함수 안에서만 import한다.
+  `ltx_runner`·`h3_runner`의 표준 라이브러리 함수(`missing_files`)만 가져다 쓰고, torch·diffusers·LTX 패키지는 함수 안에서만
+  import한다.
 - `npm run check:architecture`가 경로 단절·계층 역참조·순환·화면 의존성을 검사한다.
 
 ## HTTP API
@@ -154,7 +153,6 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `image` | `subject`(필수), `preset`, `style`, `imageModel`(등록된 모델 id), `count` 1~8, `seed`, `width`·`height` 256~2048(16의 배수로 내림), `removeBackground` | `item-icon`, 4장, 프리셋 크기 |
 | `text-to-3d` | `image` 입력과 3D 입력. 자동 검사를 통과한 첫 컨셉 이미지로 3D를 만든다 | `prop-3d`, 1장 |
 | `image-to-3d` | `imagePath`(절대 경로), `uploadId`, 또는 `source: {jobId, assetId}`, 3D 입력, `removeBackground` | 배경 제거 켬 |
-| `repair-mesh` | `source: {jobId, assetId}`(완료된 이전 KDTree 메시) | 원본의 시드·해상도·면 수·크기 유지 |
 | `refine-mesh` | `source: {jobId, assetId}`(감축 전 원본이 있는 완료된 메시), 3D 출력 설정 | 원래 시드·형상 해상도, 현재 품질 기본값 |
 | `game-asset` | `source: {jobId, assetId}`(완료된 품질본 메시), `targetFaces` 100~200,000, `textureSize` 512·1024·2048·4096, `ao`, `lods` 1~3, `flatten`, `matchInput`, `sizeMeters` 0.01~1,000(가장 긴 변), `upright`, `name`(영문 소문자·숫자·`_`, 40자 이하) | `presets.json`의 `mesh.gameAsset`(3,000, 1024, AO 켬, 1단계, 형상 그대로, 입력 그림이 있으면 색을 맞춤, `asset`), 크기는 품질본의 `sizeMeters`, 세우지 않음 |
 | `building-kit` | `name`(영문 소문자·숫자·`_`, 24자 이하), `pieces`(아래 부품 중 고름), `seed`, `atlasWidth` 1024·2048·4096, `cellMeters`, `storyMeters`, `wallThickness`, `referenceImage`(검수판용 경로) | `presets.json`의 `buildingKit`(`wood`, 10종 전부, 7, 2048, 4m, 3m, 0.25m) |
@@ -167,10 +165,10 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `previz` | `preset`(샷 프리셋), `assets` 1~8개 배치, `shots`(앱에서 고친 컷 목록, 없으면 프리셋 그대로), `renderer`, `width`·`height`, `fps` 6~30, `samples`, `aux`, `animatic`, `ground`, `clay` | `game-trailer`, `eevee`, 960×540, 12fps, 16, `keys`, 모두 켬 |
 | 컷 항목 | `id`(영문·숫자·-·_ 32자), `label`, `purpose`, `move`, `focus`(`hero`·`scene`·에셋 id), `lens`·`lensEnd` 8~300, `seconds` 0.2~60, `ease`, `framing`(`distance`·`azimuth`·`height`·`targetHeight`·`roll`와 각 `...End`, `targetOffset`) | 프리셋 값 |
 | 배치 항목 | `source: {jobId, assetId}`(완성된 메시), `path`(GLB·glTF 절대 경로), `standin`(대역 id) 중 하나, `id`, `position` [x, y, z] 미터, `yaw` 도, `scale`. 대역은 `size` [가로, 깊이, 높이] 미터 0.05~500 | 원점, 0도, 1.0, 카탈로그 치수 |
-| `text-to-video` | `subject`(필수), `motion`, `camera`, `style`, `preset`(`kind: "video"` 프리셋), `imageModel`, `seed`, `concept`, `videoPrompt`, `negativePrompt`, 영상 입력 | `video-cinematic`, 컨셉 이미지 1장, `concept: true` |
-| `image-to-video` | `uploadId`, `imagePath`(절대 경로), `source: {jobId, assetId}`(이미지) 중 하나, `subject`(없으면 원본의 설명·파일 이름), `motion`, `camera`, `style`, `seed`, `videoPrompt`, `negativePrompt`, 영상 입력 | 원본이 세로면 세로 크기 |
+| `text-to-video` | `subject`(필수), `motion`, `camera`, `style`, `preset`(`kind: "video"` 프리셋), `imageModel`, `seed`, `concept`, `videoPrompt`, 영상 입력 | `video-cinematic`, 컨셉 이미지 1장, `concept: true` |
+| `image-to-video` | `uploadId`, `imagePath`(절대 경로), `source: {jobId, assetId}`(이미지) 중 하나, `subject`(없으면 원본의 설명·파일 이름), `motion`, `camera`, `style`, `seed`, `videoPrompt`, 영상 입력 | 원본이 세로면 세로 크기 |
 | `selftest` | `steps` 1~10, `stepSeconds` 0~30, `failAt`(1부터 세는 단계 번호, `steps` 이하) | 2단계, 단계당 0.5초, 실패 없음 |
-| 영상 입력 | `videoModel`(등록된 id), `videoQuality`(모델의 `qualities` id, LTX만: `previz`·`final`), `width`·`height` 256~2048은 장면 크기(모델의 `sizeMultiple` — Wan·H3 32, LTX 64 — 의 배수로 내림, 곱이 `maxPixels` 이하), `frames`는 모델의 프레임 격자 `frameMultiple`·n + `frameOffset`(기본 1)으로 내린다: Wan 4k+1, LTX 8k+1, H3 17n+5. 범위는 `minFrames`(기본 `frameMultiple`+`frameOffset`, H3 124)~`maxFrames`(Wan 121, LTX 481, H3 345). `steps` 1~100, `guidance` 1~20. LTX DFR은 `steps`·`guidance`가 모델 값과 같아야 하고 `negativePrompt`를 받지 않는다(다르면 400). H3(CFG 증류)는 `guidance` 1.0만, `negativePrompt` 없이, `steps` 2 이상을 받는다(HyperFlow는 9만). Wan에 `videoQuality`를 주면 400. `camera`는 `{shot, angle, move}`에 `video.camera`의 id | 모델 설정: 기본 LTX 1920×1088(세로 1088×1920)·`previz`·8 + 3스텝·1.0·없음·121프레임, Wan 1280×704·50스텝·5.0·공식 부정 프롬프트·121프레임, H3 1344×768·50스텝·1.0·없음·124프레임. 모두 24fps |
+| 영상 입력 | `videoModel`(등록된 id), `videoQuality`(모델의 `qualities` id, LTX만: `previz`·`final`), `width`·`height` 256~2048은 장면 크기(모델의 `sizeMultiple` — H3 32, LTX 64 — 의 배수로 내림, 곱이 `maxPixels` 이하), `frames`는 모델의 프레임 격자 `frameMultiple`·n + `frameOffset`(기본 1)으로 내린다: LTX 8k+1, H3 17n+5. 범위는 `minFrames`(기본 `frameMultiple`+`frameOffset`, H3 124)~`maxFrames`(LTX 481, H3 345). `steps`는 H3만 2~100에서 고른다. LTX는 11(8 + 3), HyperFlow는 9로 고정이다. 세 모델 모두 CFG가 없어 1.0이 아닌 `guidance`와 `negativePrompt`를 거절한다(400). H3에 `videoQuality`를 주면 400. `camera`는 `{shot, angle, move}`에 `video.camera`의 id | 모델 설정: 기본 LTX 1920×1088(세로 1088×1920)·`previz`·8 + 3스텝·121프레임, H3 1344×768·50스텝·124프레임. 모두 24fps |
 
 후보 시드는 시작 시드부터 1씩 늘린다. 시드를 비우면 엔진이 무작위로 정하고 기록한다.
 
@@ -219,7 +217,7 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
     {
       "name": "generate", "label": "이미지 생성", "state": "done", "progress": 1.0, "detail": null,
       "seconds": 58.4, "peakMemoryBytes": 20000000000,
-      "processes": [{ "command": "mflux-generate-z-image-turbo", "seconds": 58.1, "peakMemoryBytes": 20000000000 }]
+      "processes": [{ "command": "mflux-generate-flux2", "seconds": 58.1, "peakMemoryBytes": 20000000000 }]
     }
   ],
   "assets": [
@@ -270,7 +268,7 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `image.overscaled` (`warn`) | 캔버스에 맞추며 8배보다 크게 키웠다(`checks.canvasScale`) | `scale` |
 | `image.alpha_not_cutout` (`warn`) | 3D 입력의 알파가 누끼가 아니다(투명 1% 미만 또는 테두리 절반 미만이 투명). 알파를 버리고 배경 제거를 다시 한다 | `removeBackground` |
 | `mesh.open_boundary`·`mesh.non_manifold_edges`·`mesh.inconsistent_winding`·`mesh.duplicate_faces` (`warn`) | `stats.topology`의 해당 개수가 0이 아니다 | `count` |
-| `mesh.faces_over_target` (`warn`) | 형상을 지키느라 게임용이 목표 면 수를 넘었다(이전 복구 경로는 감축 뒤에도 넘었을 때) | `targetFaces`, `triangles` |
+| `mesh.faces_over_target` (`warn`) | 형상을 지키느라 게임용이 목표 면 수를 넘었다 | `targetFaces`, `triangles` |
 | `mesh.floating_parts`·`mesh.inward_parts`·`mesh.intersecting_parts` (`warn`) | 본체에서 가장 긴 변의 1%보다 떨어진 조각, 어디에도 들지 않았는데 안쪽을 향한 닫힌 부품, 서로 파고들거나 안에 든 바깥 향함 부품이 있다 | `count` |
 | `mesh.parts_merged` (`warn`) | 원본에서 떨어져 있던 의미 있는 부품(면적 0.2%·200면 이상) 둘 이상이 재구성의 같은 바깥 면에 대응한다. 좁은 틈이 메워졌을 수 있다 | `merged`, `source`, `reconstructed` |
 | `mesh.game_shape_error` (`warn`) | `game-asset`의 저면 메시와 품질본의 보이는 면 사이 95% 표면 거리가 가장 긴 변의 2%를 넘었다 | `p95Meters`, `p95Relative` |
@@ -286,7 +284,7 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `texture.wrap_seam` (`warn`) | 지형 타일 가장자리를 넘는 밝기·높이 변화가 이웃 픽셀 사이 평균 변화의 1.5배를 넘는다 | `ratio` |
 | `texture.neon_green` (`warn`) | 지형 색이나 나무 잎 아틀라스에서 형광 연두(색상 75~140°, 채도 0.55·밝기 0.45 초과) 픽셀이 2%를 넘는다 | `fraction` |
 
-이미지는 `image`·`text-to-3d`·`text-to-video`가 만든 후보·컨셉에, 메시는 생성·재구성·복구 결과와 스캔 원본·나무에, `texture.*`는
+이미지는 `image`·`text-to-3d`·`text-to-video`가 만든 후보·컨셉에, 메시는 생성·재구성 결과와 스캔 원본·나무에, `texture.*`는
 지형 레이어와 나무 잎 아틀라스에 올린다. 사람이 직접 고른 편집본·가져온 이미지와 영상·프리비즈에는 올리지 않는다(영상·프리비즈에는 자동 검사가 없다).
 
 `errorCode`는 실패 원인의 분류다.
@@ -332,13 +330,9 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 | `compare` | `python -m local_assets_engine.tools.game_bake compare` | 품질본·게임용 렌더를 나란히 붙인다 |
 | `terrain-tile` | `python -m local_assets_engine.tools.terrain_tile --spec terrain/spec.json` | `@@progress` JSON 줄(스캔 불러오기·조각 줄·색 보정·저장) |
 | `scan-prepare` | `python -m local_assets_engine.tools.scan_prepare` | `@@progress` JSON 줄(불러오기·자르기·크기·색·저장) |
-| `post`·`optimize` | Blender·gltfpack | 이전 `repair-mesh` 전용 |
 | `edit`·`import` | `python -m local_assets_engine.tools.asset_edit` + Node.js 픽셀 계산 | 원본을 새 작업에 복사하고 새 버전 저장 |
 | `step-<n>` | `python -m local_assets_engine.tools.selftest_step` | `@@progress` JSON 줄. `selftest` 전용, 모델 없음 |
-| `repair` | `python workers/gltf_export.py --input ... --output ...` | 없음. 기존 KDTree 원본을 새 작업으로 복구 |
 | `previz` | `python -m local_assets_engine.tools.previz_render` | `@@progress` JSON 줄, 렌더 호출 수 기준 |
-| `video` | `engines/video/.venv/bin/python workers/video_runner.py --request video/request.json --phase denoise` | `@@progress` JSON 줄만(가중치 확인·문장 해석·적재·잡음 제거 스텝). 모델 적재의 tqdm 막대는 무시 |
-| `video-decode` | 같은 worker `--phase decode` | `@@progress` JSON 줄(VAE 적재·복원·저장) |
 | `video` (LTX) | `engines/ltx-2/.venv/bin/python workers/ltx_runner.py --request video/request.json` | `@@progress` JSON 줄(가중치 확인·문장 해석과 적재·1단계·2단계 스텝·복원 묶음). 한 단계로 끝난다 |
 | `video-encode` (H3) | `engines/minimax-h3/.venv/bin/python workers/h3_runner.py --request video/request.json --phase encode` | `@@progress` JSON 줄(가중치 확인·문장 해석·첫 프레임 VAE) |
 | `video` (H3) | 같은 worker `--phase denoise` | `@@progress` JSON 줄(적재·잡음 제거 스텝) |
@@ -353,7 +347,7 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin의 scheme·host·port가
 - 모델을 처음 내려받은 실행은 시간 비교에서 빼고 본다.
 - 단계가 도는 동안 5초마다 기기 전체 메모리를 따로 본다. 시스템 스왑 사용량 최대, 남은 메모리 비율 최저
   (`kern.memorystatus_level`, macOS `memory_pressure`의 free percentage), 단계 프로세스 그룹의 RSS 합 최대를
-  프로세스·단계 기록의 `system`에 남긴다. 단계 footprint와 겹치는 값이므로 더하지 않고, 36GB 안에서 버텼는지는
+  프로세스·단계 기록의 `system`에 남긴다. 단계 footprint와 겹치는 값이므로 더하지 않고, 기기 메모리 안에서 버텼는지는
   이 값으로 본다. 표본 스레드를 띄우지 못해도 단계는 그대로 돈다.
 - 같은 표본에서 macOS 열 압력(`com.apple.system.thermalpressurelevel`, 0 정상·1 보통·2 높음·3 위험·4 절전)도 읽어
   `system`에 최고 단계(`peakThermalPressure`), 읽은 표본 수(`thermalSamples`), 높음 이상이던 표본 수
@@ -501,10 +495,7 @@ GLB +Z). 사진처럼 비스듬히 누운 도구·무기에 쓴다. 세운 뒤�
 원본의 시드·형상 해상도는 유지하고 면 수·텍스처는 현재 요청/기본값을 따른다. 모델 추론을
 반복하지 않고 다른 출력 설정을 비교할 수 있다. 기존 작업·승인·프리비즈 참조는 바꾸지 않는다.
 
-이전 계약(버전 1)의 `repair-mesh`는 기존 KDTree raw GLB의 UV·위쪽 축·양면 표시만 복구한다.
-이미 손실된 형상은 되살리지 못한다. 이전 `audit: true` 작업의 `mesh/audit/decoded.npz`는
-`refine-mesh`의 원본으로 사용할 수 있다. 새 생성은 `audit` 여부와 관계없이 원본을 항상 남긴다.
-진단용 `trellis_audit.py`는 이전 경로 재현용이며 일반 생성 기본 경로는 아니다.
+이전 `audit: true` 작업의 `mesh/audit/decoded.npz`도 `refine-mesh`의 원본으로 쓸 수 있다.
 
 ## 건축 키트 계약
 
@@ -718,26 +709,16 @@ UV 섬 사이는 굽기 여백 0으로 두고 끝에 한 번만 넓힌다(부품
 
 1. `text-to-video`는 영상 프리셋(`kind: "video"`)으로 컨셉 이미지 1장을 영상 크기 그대로 만들고(`concept` 에셋),
    `image-to-video`는 고른 이미지를 쓴다. 엔진이 목표 비율로 가운데를 잘라 줄이고(늘이지 않음) 투명 부분은 흰색에
-   얹어 `video/input.png`로 저장한다. 자른 영역은 `meta.crop`이다. `concept: false`면 첫 프레임 없이 TI2V의 텍스트
-   모드로 만든다(같은 시드 비교용).
+   얹어 `video/input.png`로 저장한다. 자른 영역은 `meta.crop`이다. `concept: false`면 첫 프레임 없이
+   텍스트→영상으로 만든다(같은 시드 비교용).
 2. 첫 프레임이 구도를 정하므로 카메라의 샷 크기·앵글은 컨셉 이미지 프롬프트에도 넣고, 움직임은 영상 프롬프트에만 넣는다.
    영상 프롬프트는 `주제. 움직임. 카메라 문장. 스타일.` 순서로 조립해 `params.videoPrompt`에 두고 조각을
    `videoPromptParts`에 남긴다. 요청에 `videoPrompt`가 있으면 조립하지 않고 공백만 정리해 그대로 보낸다(`videoPromptEdited`). H3는 공식 형식의 세 칸을 나누는 줄바꿈을 지킨다.
-3. 레시피가 `video/request.json`을 쓰고 같은 worker를 두 측정 단계로 실행한다. `video`(`--phase denoise`)가 잡음을
-   제거해 `video/scratch/latents.pt`와 `scratch/denoise.json`(보낸 값·시간)을 남기고, `video-decode`(`--phase decode`)가
-   새 프로세스에서 VAE만 올려 복원한다. 한 프로세스에서 DiT를 내려도 MPS 메모리 약 8.5GiB가 남아 복원이 쓰지 못했기
-   때문이다. 두 파일은 보관 분류 `intermediate`다. worker는 고정된 커밋의 스냅샷이 완전한지(샤드까지) 먼저 확인하고,
-   없으면 내려받지 않고 SETUP 안내로 실패한다(`HF_HUB_OFFLINE`, `local_files_only`).
-4. UMT5로 문장을 바꾼 뒤 인코더를 내리고, DiT(bf16)를 올려 잡음을 제거한다. 복원 단계는 VAE(float32)로 복원한다.
-   `image-to-video`는 `WanImageToVideoPipeline`의 `expand_timesteps` 경로로 첫 프레임 latent를 고정한다. 시드는 CPU
-   생성기라 같은 버전에서 재현된다. 모델 설정의 선택 키가 이 순서를 바꾸지 않고 복원 방식만 바꾼다.
-   증류 DiT(`transformer`)·DMD 일정(`sampler`)은 받지 않는다(FastWan은 뺐다, DECISIONS).
-
-   | 모델 설정 키 | 동작 |
-   | --- | --- |
-   | `vaeTiling: {tile, overlap}` | 복원 단계만 같은 모양의 타일로 나눠 복원한다(32의 배수). 축마다 `tile` 이하에서 가장 적은 수의 타일을 고르고, 이웃과 정확히 `overlap`만큼 겹치도록 타일 길이를 줄여 고르게 놓는다. 화면이 `tile` 이하인 축은 나누지 않는다(1280×704에 기본 704/320이면 높이 전체를 덮는 640×704 타일 3×1이라 가로 이음매가 없다). 타일 안은 diffusers 0.40.0 `tiled_decode`와 같은 순서(프레임별 `post_quant_conv` → 캐시를 쓰는 decoder → `unpatchify`)이고, 끝난 타일은 곧바로 CPU로 옮겨 겹침마다 합이 1인 선형 가중치로 섞은 뒤 [-1, 1]로 자른다. 이미지→영상의 첫 프레임 인코딩은 통째로 한다. 통째 복원과 픽셀이 조금 다르다 |
-   | `mpsLowWatermarkRatio` | worker 시작 전에 `PYTORCH_MPS_LOW_WATERMARK_RATIO`로 넣는다(0보다 크고 1.7 이하). 이 선을 넘으면 PyTorch가 캐시를 놓고 명령을 일찍 내보낸다. 높은 상한은 기본(1.7)이라 메모리 부족으로 멈추지 않는다. 출력은 같다. 실제 값은 `result.json`의 `model.mpsWatermarks`, 단계별 MPS 할당은 `mpsMemory` |
-   **LTX(`runtime: "ltx-2"`)** 는 3·4를 공식 DFR 파이프라인이 한 프로세스에서 한다(`video` 한 단계, `--phase` 없음).
+3. 레시피가 `video/request.json`을 쓰고 고른 모델의 worker를 측정 단계로 실행한다. worker는 고정된 커밋의 스냅샷이
+   완전한지 먼저 확인하고, 없으면 내려받지 않고 SETUP 안내로 실패한다. `video/scratch/`의 중간 파일은 보관 분류
+   `intermediate`다.
+4. 단계 구성은 모델마다 다르다.
+   **LTX(`runtime: "ltx-2"`)** 는 문장 해석부터 복원·저장까지 공식 DFR 파이프라인이 한 프로세스에서 한다(`video` 한 단계, `--phase` 없음).
    요청에 `files`(트랜스포머·Gemma 4 문장 인코더·영상/소리 VAE·공간 업스케일러)와 `detailingLora`의 저장소·커밋·파일을 싣고,
    worker가 고정 스냅샷의 파일마다 헤더·길이를 확인한 뒤 시작한다. 설치된 코드의 단계별 스텝이 `sampler.stageSteps`와 다르면
    모델을 올리기 전에 멈춘다. 품질 단계의 `spatialUpscalings`를 요청에 싣는다. `previz`(1)는 1단계(장면 크기의 절반,
@@ -776,9 +757,9 @@ UV 섬 사이는 굽기 여백 0으로 두고 끝에 한 번만 넓힌다(부품
 | --- | --- |
 | `model`, `repo`, `revision`, `mode` | 모델 id, 저장소·커밋, `i2v`·`t2v` |
 | `pipeline`, `scheduler`, `flowShift` | worker가 실제로 쓴 파이프라인·스케줄러와 flow shift(H3는 영상 쪽. 소리 쪽은 `result.json`의 `model.audioFlowShift`) |
-| `sampler`, `vaeTiling` | LTX의 `{kind: "dfr", stageSteps}`, Wan 타일 복원 설정. 없으면 `null` |
-| `videoQuality`, `spatialUpscalings`, `sceneWidth`, `sceneHeight` | 고른 품질 단계(Wan은 `null`), 1·2, 첫 프레임·1·2단계의 장면 크기. `width`·`height`는 결과 크기다 |
-| `runtime`, `workflow`, `detailingLora`, `stepLora`, `audio` | `diffusers`·`ltx-2`·`minimax-h3`, H3의 `t2va`·`fl2va`, LTX 디테일 LoRA의 저장소·커밋·파일, H3 HyperFlow LoRA의 저장소·커밋·파일과 격자, 모델이 함께 만든 소리(LTX·H3)의 표본율·길이(H3는 채널 수도). 해당 없으면 `null` |
+| `sampler` | LTX의 `{kind: "dfr", stageSteps}`, HyperFlow의 `{kind: "hyperflow"}`. 없으면 `null` |
+| `videoQuality`, `spatialUpscalings`, `sceneWidth`, `sceneHeight` | 고른 품질 단계(H3는 `null`), 1·2, 첫 프레임·1·2단계의 장면 크기. `width`·`height`는 결과 크기다 |
+| `runtime`, `workflow`, `detailingLora`, `stepLora`, `audio` | `ltx-2`·`minimax-h3`, H3의 `t2va`·`fl2va`, LTX 디테일 LoRA의 저장소·커밋·파일, H3 HyperFlow LoRA의 저장소·커밋·파일과 격자, 모델이 함께 만든 소리(LTX·H3)의 표본율·길이(H3는 채널 수도). 해당 없으면 `null` |
 | `prompt`, `negativePrompt` | 파이프라인이 받은 문장(worker 반환값). 다음 요청의 `videoPrompt`로 고쳐 보낸다 |
 | `promptEdited`, `promptParts`, `camera` | 사람이 고친 문장인지, 조립 조각(주제·움직임·카메라 문장·스타일), 고른 카메라 id |
 | `width`, `height`, `frames`, `fps`, `seconds`, `steps`, `guidance`, `seed` | 보낸 생성 조건 |
@@ -855,7 +836,7 @@ IndexedDB에 `{version: 2, name, plan, stamps: [[레이어 id, {image, blob, upl
   대기 작업에는 앞선 작업의 남은 시간도 더한다. 기록 부족·중지·예상 초과 작업이 앞에 있으면 완료 예상은
   `null`이다. 주제별 난이도·다른 앱의 GPU 사용은 예측하지 못하므로 UI에는 분 단위의 대략적인 값만 표시한다.
 
-- 버전의 부모는 `meta.source`(편집·재구성·복구·이미지→3D·이미지→영상)이고, 없으면 같은 작업의 `meta.conceptAsset`(설명→3D·설명→영상)이다.
+- 버전의 부모는 `meta.source`(편집·재구성·이미지→3D·이미지→영상)이고, 없으면 같은 작업의 `meta.conceptAsset`(설명→3D·설명→영상)이다.
   `lineage`는 현재 에셋에서 뿌리까지 올라간 뒤 뿌리의 모든 자손을 만든 순서로 펼친다. 부모 작업이 지워졌으면
   `missingParent`로 표시한다.
   이미지·메시·영상 모두 계보에 포함하며 편집 공간과 영상 상세는 같은 버전 이력 화면을 쓴다.
